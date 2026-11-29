@@ -65,6 +65,7 @@ This is a selection of sites and apps using Typesense.
 | [Ultrahuman](https://www.ultrahuman.com)                                                 | Health and wellness platform that focuses on metabolic fitness and real-time health tracking through advanced wearable technology |
 | [Upnext](https://www.getupnext.com)                                                      | Save, organize and focus on your personal content library |
 | [What's In My Jar](https://whatsinmyjar.com)                                             | Skincare Research platform |
+| [Clera](https://www.getclera.com/jobs) | AI hiring platform for startups. Typesense powers the public job search and filters across 2,000+ open roles at 900+ startups |
 
 ### Typesense Demos
 
