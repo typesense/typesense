@@ -18,6 +18,7 @@ This is a selection of sites and apps using Typesense.
 | [BetaSeries](https://www.betaseries.com/)                                                | TV shows and movies recommendation, using Typesense to search into 4M+ international records                                                                                                                                                                                                                                                                                |
 | [Bikifi](https://bikifi.com/)                                                            | A free education platform that brings premium educational content to anyone, anywhere in Turkey                                                                                                                                                                                                                                                                             |
 | [Changelog](https://changelog.com)                                                       | Developer-centric podcast platform |
+| [Clera](https://www.getclera.com/jobs)                                                   | AI hiring platform for startups. Typesense powers the public job search and filters across 2,000+ open roles at 900+ startups |
 | [Codecademy](https://www.codecademy.com/)                                                | Online learning platform for computer science |
 | [Cults 3D](https://cults3d.com)                                                          | Find designs for 3D-printing. _We are very happy with our switch to Typesense, making it a breeze to setup and have pertinent results right from the start_ |
 | [datarequests.org](https://www.datarequests.org/)                                        | Search backend for the [company database](https://www.datarequests.org/company) that allows users to easily find the contact details for privacy-related requests |
@@ -65,7 +66,6 @@ This is a selection of sites and apps using Typesense.
 | [Ultrahuman](https://www.ultrahuman.com)                                                 | Health and wellness platform that focuses on metabolic fitness and real-time health tracking through advanced wearable technology |
 | [Upnext](https://www.getupnext.com)                                                      | Save, organize and focus on your personal content library |
 | [What's In My Jar](https://whatsinmyjar.com)                                             | Skincare Research platform |
-| [Clera](https://www.getclera.com/jobs) | AI hiring platform for startups. Typesense powers the public job search and filters across 2,000+ open roles at 900+ startups |
 
 ### Typesense Demos
 
