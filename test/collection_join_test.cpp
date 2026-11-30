@@ -14218,6 +14218,145 @@ TEST_F(CollectionJoinTest, NegatedJoinsAndPreservesProductsWithoutReferences) {
     }
 }
 
+TEST_F(CollectionJoinTest, MixedReferenceFacetsPreserveBrandCountsIssue2761) {
+    // Reproduce the missing Brand facet, independently of product-vs-variant count semantics.
+    const std::vector<nlohmann::json> schemas = {
+            R"({
+                "name": "Brands",
+                "fields": [
+                    {"name": "name", "type": "string", "facet": true},
+                    {"name": "sort", "type": "int32"}
+                ],
+                "default_sorting_field": "sort"
+            })"_json,
+            R"({
+                "name": "Products",
+                "fields": [
+                    {"name": "name", "type": "string"},
+                    {"name": "sku", "type": "string"},
+                    {"name": "brand_id", "type": "string", "reference": "Brands.id"}
+                ]
+            })"_json,
+            R"({
+                "name": "Variants",
+                "fields": [
+                    {"name": "sku", "type": "string"},
+                    {"name": "color", "type": "string", "facet": true},
+                    {"name": "size", "type": "string", "facet": true},
+                    {"name": "product_id", "type": "string", "reference": "Products.id"}
+                ]
+            })"_json
+    };
+    std::vector<Collection*> collections;
+    for (auto schema : schemas) {
+        auto create_op = collectionManager.create_collection(schema);
+        ASSERT_TRUE(create_op.ok()) << create_op.error();
+        collections.push_back(create_op.get());
+    }
+    auto add_op = collections[0]->add(R"({"id":"1","name":"X","sort":1})");
+    ASSERT_TRUE(add_op.ok()) << add_op.error();
+    add_op = collections[1]->add(R"({"id":"1","name":"Test","sku":"12345","brand_id":"1"})");
+    ASSERT_TRUE(add_op.ok()) << add_op.error();
+
+    const std::vector<std::string> colors = {"Red", "Blue", "Green"};
+    const std::vector<std::string> color_codes = {"r", "b", "g"};
+    const std::vector<std::string> sizes = {"S", "M", "L"};
+    const std::vector<std::string> size_codes = {"s", "m", "l"};
+    for (size_t color = 0; color < colors.size(); color++) {
+        for (size_t size = 0; size < sizes.size(); size++) {
+            nlohmann::json document = {
+                    {"id", std::to_string(color * sizes.size() + size + 1)},
+                    {"sku", "12345-" + color_codes[color] + "-" + size_codes[size]},
+                    {"color", colors[color]}, {"size", sizes[size]}, {"product_id", "1"}
+            };
+            add_op = collections[2]->add(document.dump());
+            ASSERT_TRUE(add_op.ok()) << add_op.error();
+        }
+    }
+
+    std::map<std::string, std::string> req_params = {
+            {"collection", "Products"}, {"q", "*"},
+            {"filter_by", "$Brands(id: *) && $Variants(id: *)"},
+            {"include_fields", "name, sku, $Brands(*), $Variants(*, strategy: nest_array)"}
+    };
+    nlohmann::json embedded_params;
+    std::string json_res;
+    const auto now_ts = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    for (const std::string facets : {"$Brands(name)", "$Brands(name), $Variants(color), $Variants(size)"}) {
+        SCOPED_TRACE(facets);
+        req_params["facet_by"] = facets;
+        auto search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+        ASSERT_TRUE(search_op.ok()) << search_op.error();
+        const auto results = nlohmann::json::parse(json_res);
+        ASSERT_EQ(1, results["found"].get<size_t>());
+        ASSERT_EQ(1, results["hits"].size());
+        const auto& document = results["hits"][0]["document"];
+        ASSERT_EQ("Test", document["name"]);
+        ASSERT_EQ("12345", document["sku"]);
+        ASSERT_EQ("X", document["Brands"]["name"]);
+        ASSERT_EQ(9, document["Variants"].size());
+
+        const nlohmann::json* brand_facet = nullptr;
+        for (const auto& facet : results["facet_counts"]) {
+            if (facet["field_name"] == "$Brands(name)") {
+                brand_facet = &facet;
+            }
+        }
+
+        ASSERT_NE(nullptr, brand_facet);
+        ASSERT_EQ(1, (*brand_facet)["counts"].size());
+        ASSERT_EQ("X", (*brand_facet)["counts"][0]["value"]);
+        ASSERT_EQ(1, (*brand_facet)["counts"][0]["count"].get<size_t>());
+    }
+
+    // Five products exercise uneven worker batches. The brand has fewer referenced IDs
+    // than workers, while the variants have more IDs than the base collection.
+    for (size_t product = 2; product <= 5; product++) {
+        nlohmann::json document = {
+                {"id", std::to_string(product)}, {"name", "Test"}, {"sku", "12345"}, {"brand_id", "1"}
+        };
+        add_op = collections[1]->add(document.dump());
+        ASSERT_TRUE(add_op.ok()) << add_op.error();
+        for (size_t color = 0; color < colors.size(); color++) {
+            for (size_t size = 0; size < sizes.size(); size++) {
+                document = {
+                        {"id", std::to_string((product - 1) * 9 + color * sizes.size() + size + 1)},
+                        {"sku", "12345-" + color_codes[color] + "-" + size_codes[size]},
+                        {"color", colors[color]}, {"size", sizes[size]}, {"product_id", std::to_string(product)}
+                };
+                add_op = collections[2]->add(document.dump());
+                ASSERT_TRUE(add_op.ok()) << add_op.error();
+            }
+        }
+    }
+    req_params["facet_strategy"] = "exhaustive";
+    for (const std::string facets : {"$Brands(name), $Variants(color), $Variants(size)",
+                                     "$Variants(size), $Variants(color), $Brands(name)"}) {
+        SCOPED_TRACE(facets);
+        req_params["facet_by"] = facets;
+        auto search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+        ASSERT_TRUE(search_op.ok()) << search_op.error();
+        const auto results = nlohmann::json::parse(json_res);
+        ASSERT_EQ(5, results["found"].get<size_t>());
+        ASSERT_EQ(3, results["facet_counts"].size());
+        nlohmann::json counts = nlohmann::json::object();
+        for (const auto& facet : results["facet_counts"]) {
+            auto& field_counts = counts[facet["field_name"].get<std::string>()];
+            field_counts = nlohmann::json::object();
+            for (const auto& count : facet["counts"]) {
+                field_counts[count["value"].get<std::string>()] = count["count"];
+            }
+        }
+        const nlohmann::json expected_counts = {
+                {"$Brands(name)", {{"X", 1}}},
+                {"$Variants(color)", {{"Red", 15}, {"Blue", 15}, {"Green", 15}}},
+                {"$Variants(size)", {{"S", 15}, {"M", 15}, {"L", 15}}}
+        };
+        ASSERT_EQ(expected_counts, counts);
+    }
+}
+
 TEST_F(CollectionJoinTest, FacetByReference) {
     auto schema_json =
             R"({

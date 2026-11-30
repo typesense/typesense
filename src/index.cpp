@@ -1536,7 +1536,7 @@ Option<bool> Index::do_facets(std::vector<facet>& facets, facet_query_t & facet_
                               Collection const *const collection,
                               std::unordered_map<std::string, reference_filter_result_t>* reference_facet_ids) const {
 
-    if(results_size == 0) {
+    if(results_size == 0 && (reference_facet_ids == nullptr || reference_facet_ids->empty())) {
         return Option<bool>(true);
     }
 
@@ -1579,6 +1579,10 @@ Option<bool> Index::do_facets(std::vector<facet>& facets, facet_query_t & facet_
             ref_facets[0].orig_index = original_facet_index;
             a_facet = std::move(ref_facets[0]);
             a_facet.references = ref_facet_result;
+            continue;
+        }
+
+        if(results_size == 0) {
             continue;
         }
 
@@ -4433,7 +4437,7 @@ Option<bool> Index::search(std::vector<query_tokens_t>& field_query_tokens, cons
 
         std::vector<std::vector<facet>> facet_batches(num_threads);
         std::vector<std::vector<facet>> value_facets(concurrency);
-        std::vector<std::unordered_map<std::string, reference_filter_result_t>> batch_reference_facet_ids;
+        std::vector<std::unordered_map<std::string, reference_filter_result_t>> batch_reference_facet_ids(num_threads);
 
         size_t num_value_facets = 0;
 
@@ -4495,7 +4499,8 @@ Option<bool> Index::search(std::vector<query_tokens_t>& field_query_tokens, cons
             const size_t ref_window_size = (num_threads == 0) ? 0 :
                                            (max_ids_len + num_threads - 1) / num_threads;
             uint32_t batch_reference_facet_len = ref_window_size;
-            for(size_t reference_facet_index = 0; reference_facet_index < ref_ids_len; ) {
+            size_t reference_facet_index = 0;
+            for(size_t thread_id = 0; thread_id < num_threads && reference_facet_index < ref_ids_len; thread_id++) {
                 if (reference_facet_index + ref_window_size > ref_ids_len) {
                     batch_reference_facet_len = ref_ids_len - reference_facet_index;
                 }
@@ -4506,9 +4511,7 @@ Option<bool> Index::search(std::vector<query_tokens_t>& field_query_tokens, cons
                           reference_facet_result.docs + reference_facet_index + batch_reference_facet_len,
                           batch_res_ids);
 
-                std::unordered_map<std::string, reference_filter_result_t> batch_reference_facets;
-                batch_reference_facets[item.first] = reference_filter_result_t(batch_reference_facet_len, batch_res_ids);
-                batch_reference_facet_ids.emplace_back(std::move(batch_reference_facets));
+                batch_reference_facet_ids[thread_id].try_emplace(item.first, batch_reference_facet_len, batch_res_ids);
 
                 reference_facet_index += batch_reference_facet_len;
                 if (reference_facet_index < reference_facet_result.count) {
@@ -4551,7 +4554,7 @@ Option<bool> Index::search(std::vector<query_tokens_t>& field_query_tokens, cons
                           batch_result_ids, batch_res_len, max_facet_values,
                           is_wildcard_no_filter_query, facet_index_types,
                           is_group_by_first_pass, collection,
-                          batch_reference_facet_ids.size() > thread_id ? &batch_reference_facet_ids[thread_id] : nullptr);
+                          &batch_reference_facet_ids[thread_id]);
 
                 std::unique_lock<std::mutex> lock(m_process);
 
