@@ -3,7 +3,7 @@ import type { ErrorWithMessage } from "@/utils/error";
 import type { MakeDirectoryOptions, RmOptions } from "fs";
 
 import { emptyDir } from "fs-extra";
-import { err, ok, ResultAsync } from "neverthrow";
+import { ResultAsync } from "neverthrow";
 
 import { toErrorWithMessage } from "@/utils/error";
 
@@ -54,14 +54,7 @@ function safeMakeOrEmptyDir({
       return safeEmptyDir(directory);
     }
 
-    return ResultAsync.fromPromise(mkdir(directory, options), toErrorWithMessage).andThen((value) => {
-      if (value === undefined) {
-        return err({
-          message: `Failed to create directory ${directory}`,
-        });
-      }
-      return ok(value);
-    });
+    return ResultAsync.fromPromise(mkdir(directory, options), toErrorWithMessage).map(() => directory);
   });
 }
 
