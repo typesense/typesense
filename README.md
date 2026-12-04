@@ -139,6 +139,10 @@ Linux (x86_64 & arm64) and Mac (x86_64).
 
 <a href="https://cloud.typesense.org"><img src="assets/deploy_with_typesense_cloud.svg?raw=true" alt="Deploy with Typesense Cloud" height="60" /></a> 
 
+**Option 4:** Deploy it on your own server with [Appdonia](https://appdonia.com/self-host/typesense):
+
+<a href="https://appdonia.com/self-host/typesense"><img src="https://appdonia.com/images/badges/deploy-on-appdonia.svg" alt="Deploy on Appdonia" height="40" /></a>
+
 ## Quick Start
 
 Here's a quick example showcasing how you can create a collection, index a document and search it on Typesense.
