@@ -283,7 +283,7 @@ struct http_req {
 
     req_state_t* data;
 
-    // for deffered processing of async handlers
+    // for deferred processing of async handlers
     h2o_custom_timer_t defer_timer;
 
     uint64_t start_ts;

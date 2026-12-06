@@ -191,7 +191,7 @@ struct collection_search_args_t {
     static constexpr auto SYNONYM_NUM_TYPOS = "synonym_num_typos";
     static constexpr auto SYNONYM_SETS = "synonym_sets";
 
-//query time flag to enable analyitcs for that query
+//query time flag to enable analytics for that query
     static constexpr auto ENABLE_ANALYTICS = "enable_analytics";
 
 //for hybrid search, compute text_match_score for only vector search results and vector_distance for only text_match results

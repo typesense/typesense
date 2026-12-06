@@ -115,7 +115,7 @@ describe(Phases.MULTI_SNAPSHOT, () => {
 });
 
 ```
-Also, you can use a describe with `NO_PHASE` when you can entirely manage the lifecyle of the typesense-server using `TypesenseProcessManager`
+Also, you can use a describe with `NO_PHASE` when you can entirely manage the lifecycle of the typesense-server using `TypesenseProcessManager`
 ```ts
 describe(Phases.NO_PHASE, () => {
   it("test 1", async () => {
