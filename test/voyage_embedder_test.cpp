@@ -1,6 +1,13 @@
 #include <gtest/gtest.h>
 #include "text_embedder_remote.h"
 #include "embedder_manager.h"
+#include "http_proxy.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <algorithm>
+#include <thread>
 
 class VoyageEmbedderTest : public ::testing::Test {
 protected:
@@ -211,4 +218,105 @@ TEST_F(VoyageEmbedderTest, ErrorDetailComesFromVoyageErrorBody) {
     ASSERT_EQ(R"({"error": {"message": "x"}})", VoyageEmbedder::get_error_detail(R"({"error": {"message": "x"}})"));
     ASSERT_EQ("no response body", VoyageEmbedder::get_error_detail(""));
     ASSERT_EQ("<html>bad gateway</html>", VoyageEmbedder::get_error_detail("<html>bad gateway</html>"));
+}
+
+TEST_F(VoyageEmbedderTest, HeadersCarryTheModelOfTheBodyAndTheWrapper) {
+    VoyageEmbedder::set_typesense_version("31.0");
+
+    for(const std::string& name : {"voyage-4-lite", "voyage-context-3"}) {
+        const auto spec = VoyageEmbedder::find_model(name);
+        ASSERT_NE(nullptr, spec);
+        for(const bool is_query : {false, true}) {
+            auto body = VoyageEmbedder::build_request(*spec, {"hello"}, is_query, false, 0);
+            auto headers = VoyageEmbedder::build_headers("key", body, 1000, 1);
+            ASSERT_EQ(name, headers["X-Voyage-Model"]);
+            ASSERT_EQ(body["model"].get<std::string>(), headers["X-Voyage-Model"]);
+            ASSERT_EQ("typesense/31.0", headers["X-Voyage-Wrapper"]);
+            ASSERT_EQ("Bearer key", headers["Authorization"]);
+            // the SDK identity is not ours to use
+            ASSERT_EQ(0, headers.count("User-Agent"));
+        }
+    }
+
+    // the wrapper is optional: without a known version it is left out instead of sending a made-up one
+    VoyageEmbedder::set_typesense_version("");
+    auto body = VoyageEmbedder::build_request(*VoyageEmbedder::find_model("voyage-4"), {"hello"}, false, false, 0);
+    auto headers = VoyageEmbedder::build_headers("key", body, 1000, 1);
+    ASSERT_EQ(0, headers.count("X-Voyage-Wrapper"));
+    ASSERT_EQ("voyage-4", headers["X-Voyage-Model"]);
+}
+
+TEST_F(VoyageEmbedderTest, HeadersReachTheWire) {
+    VoyageEmbedder::set_typesense_version("31.0");
+
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    ASSERT_EQ(0, bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)));
+    ASSERT_EQ(0, listen(listener, 1));
+    socklen_t addr_len = sizeof(addr);
+    ASSERT_EQ(0, getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &addr_len));
+
+    std::string raw_request;
+    std::thread server([&]() {
+        int conn = accept(listener, nullptr, nullptr);
+        if(conn < 0) {
+            return;
+        }
+        char buf[4096];
+        size_t body_start = std::string::npos;
+        size_t content_length = 0;
+        while(true) {
+            ssize_t n = recv(conn, buf, sizeof(buf), 0);
+            if(n <= 0) {
+                break;
+            }
+            raw_request.append(buf, n);
+            if(body_start == std::string::npos) {
+                auto end = raw_request.find("\r\n\r\n");
+                if(end == std::string::npos) {
+                    continue;
+                }
+                body_start = end + 4;
+                std::string lower = raw_request.substr(0, end);
+                std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+                auto pos = lower.find("content-length:");
+                if(pos != std::string::npos) {
+                    content_length = std::stoul(lower.substr(pos + 15));
+                }
+            }
+            if(raw_request.size() >= body_start + content_length) {
+                break;
+            }
+        }
+        const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        send(conn, response.c_str(), response.size(), 0);
+        close(conn);
+    });
+
+    auto body = VoyageEmbedder::build_request(*VoyageEmbedder::find_model("voyage-4-lite"), {"hello"}, true, false, 0);
+    auto headers = VoyageEmbedder::build_headers("key", body, 5000, 1);
+    // the same path a Voyage call takes on a single node: proxy, then the HTTP client
+    auto res = HttpProxy::get_instance().send("http://127.0.0.1:" + std::to_string(ntohs(addr.sin_port)) + "/v1/embeddings",
+                                              "POST", body.dump(), headers, HttpClient::SSLVerifyMode::NO_VERIFY);
+    server.join();
+    close(listener);
+
+    ASSERT_EQ(200, res.status_code);
+
+    std::string head = raw_request.substr(0, raw_request.find("\r\n\r\n"));
+    std::transform(head.begin(), head.end(), head.begin(), ::tolower);
+    ASSERT_NE(std::string::npos, head.find("\r\nx-voyage-model: voyage-4-lite"));
+    ASSERT_NE(std::string::npos, head.find("\r\nx-voyage-wrapper: typesense/31.0"));
+    ASSERT_NE(std::string::npos, head.find("\r\nauthorization: bearer key"));
+    ASSERT_NE(std::string::npos, head.find("\r\nuser-agent: typesense/"));
+    ASSERT_EQ(std::string::npos, head.find("voyageai-"));
+    // the proxy's own settings are not request headers
+    ASSERT_EQ(std::string::npos, head.find("timeout_ms"));
+    ASSERT_EQ(std::string::npos, head.find("num_try"));
+
+    VoyageEmbedder::set_typesense_version("");
 }

@@ -251,11 +251,24 @@ class VoyageEmbedder : public RemoteEmbedder {
         bool has_custom_dims;
         size_t num_dims;
 
+        // Typesense version for `X-Voyage-Wrapper`, set once at server start.
+        static inline std::string typesense_version;
+
         std::string get_url() const;
-        std::unordered_map<std::string, std::string> get_headers(const std::string& api_key, const size_t timeout_ms,
-                                                                 const size_t num_tries) const;
 
     public:
+        static void set_typesense_version(const std::string& version) {
+            typesense_version = version;
+        }
+
+        // Headers of a Voyage request. `X-Voyage-Model` is read from the request body so it always equals the
+        // body's `model`. `X-Voyage-Wrapper` (`typesense/<version>`) is left out when the version is not known,
+        // as it is optional. The User-Agent is the one of Typesense's HTTP client, never a `voyageai-*` one.
+        static std::unordered_map<std::string, std::string> build_headers(const std::string& api_key,
+                                                                          const nlohmann::json& req_body,
+                                                                          const size_t timeout_ms,
+                                                                          const size_t num_tries);
+
         VoyageEmbedder(const std::string& model_name, const std::string& api_key, const size_t num_dims,
                        const bool has_custom_dims);
 

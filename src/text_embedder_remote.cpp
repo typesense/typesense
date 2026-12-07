@@ -1182,12 +1182,17 @@ std::string VoyageEmbedder::get_url() const {
     return spec.contextualized ? VOYAGE_CONTEXTUALIZED_EMBEDDINGS_URL : VOYAGE_EMBEDDINGS_URL;
 }
 
-std::unordered_map<std::string, std::string> VoyageEmbedder::get_headers(const std::string& api_key,
-                                                                         const size_t timeout_ms,
-                                                                         const size_t num_tries) const {
+std::unordered_map<std::string, std::string> VoyageEmbedder::build_headers(const std::string& api_key,
+                                                                          const nlohmann::json& req_body,
+                                                                          const size_t timeout_ms,
+                                                                          const size_t num_tries) {
     std::unordered_map<std::string, std::string> headers;
     headers["Authorization"] = "Bearer " + api_key;
     headers["Content-Type"] = "application/json";
+    headers["X-Voyage-Model"] = req_body["model"].get<std::string>();
+    if(!typesense_version.empty()) {
+        headers["X-Voyage-Wrapper"] = "typesense/" + typesense_version;
+    }
     headers["timeout_ms"] = std::to_string(timeout_ms);
     headers["num_try"] = std::to_string(num_tries);
     return headers;
@@ -1239,12 +1244,9 @@ Option<bool> VoyageEmbedder::is_model_valid(const nlohmann::json& model_config, 
     const size_t expected_dims = has_custom_dims ? num_dims : spec->default_dims;
 
     std::map<std::string, std::string> res_headers;
-    std::unordered_map<std::string, std::string> headers;
-    headers["Authorization"] = "Bearer " + api_key;
-    headers["Content-Type"] = "application/json";
-
     // `document` is the most common use, and it is the only mode that is valid for every model
     auto req_body = build_request(*spec, {"typesense"}, false, has_custom_dims, num_dims);
+    auto headers = build_headers(api_key, req_body, HttpProxy::default_timeout_ms, HttpProxy::default_num_try);
     const std::string url = spec->contextualized ? VOYAGE_CONTEXTUALIZED_EMBEDDINGS_URL : VOYAGE_EMBEDDINGS_URL;
     std::string res;
     auto res_code = call_remote_api("POST", url, req_body.dump(), res, res_headers, headers);
@@ -1402,8 +1404,8 @@ embedding_res_t VoyageEmbedder::embed_query(const std::string& text, const size_
         }
     }
 
-    auto headers = get_headers(api_key, remote_embedder_timeout_ms, remote_embedding_num_tries);
     auto req_body = build_request(spec, {text}, true, has_custom_dims, num_dims);
+    auto headers = build_headers(api_key, req_body, remote_embedder_timeout_ms, remote_embedding_num_tries);
     std::map<std::string, std::string> res_headers;
     std::string res;
     auto res_code = call_remote_api("POST", get_url(), req_body.dump(), res, res_headers, headers);
@@ -1441,8 +1443,8 @@ std::vector<embedding_res_t> VoyageEmbedder::embed_documents(const std::vector<s
 
     for(const auto& range : split_batches(inputs.size(), remote_embedding_batch_size)) {
         const std::vector<std::string> batch(inputs.begin() + range.first, inputs.begin() + range.second);
-        auto headers = get_headers(api_key, remote_embedding_timeout_ms, remote_embedding_num_tries);
         auto req_body = build_request(spec, batch, false, has_custom_dims, num_dims);
+        auto headers = build_headers(api_key, req_body, remote_embedding_timeout_ms, remote_embedding_num_tries);
         std::map<std::string, std::string> res_headers;
         std::string res;
         auto res_code = call_remote_api("POST", get_url(), req_body.dump(), res, res_headers, headers);
