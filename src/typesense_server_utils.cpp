@@ -600,6 +600,7 @@ int run_server(const Config & config, const std::string & version, void (*master
 
     AnalyticsManager::get_instance().init(&store, analytics_store, analytics_minute_rate_limit);
     RemoteEmbedder::cache.capacity(config.get_embedding_cache_num_entries());
+    VoyageEmbedder::set_typesense_version(version);
 
     curl_global_init(CURL_GLOBAL_SSL);
     HttpClient & httpClient = HttpClient::get_instance();
