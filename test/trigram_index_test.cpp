@@ -166,6 +166,10 @@ TEST(TrigramIndexTest, MatchesBruteForceOnRandomData) {
         tokens.erase(token);
     }
 
+    // with a 4 letter alphabet the (at most 64) trigrams are shared by far more than COMPACT_POSTINGS_MAX tokens,
+    // so this exercises the compressed lists
+    ASSERT_GT(index.num_compressed_trigrams(), 0u);
+
     for(size_t i = 0; i < 300; i++) {
         auto query = random_str(3 + (rng() % 4));
         size_t max_extra_prefix = (rng() % 2) ? INT16_MAX : (rng() % 4);
@@ -236,4 +240,71 @@ TEST(TrigramIndexTest, RecycledIdsKeepListsSorted) {
     ASSERT_EQ(300u, search(index, "abc").size());
     ASSERT_EQ(100u, search(index, "new").size());
     ASSERT_EQ(200u, search(index, "tok").size());
+}
+
+TEST(TrigramIndexTest, PostingsCompressAndDecompress) {
+    // "abc" is shared by every token: its ids move to a compressed list past COMPACT_POSTINGS_MAX and back once
+    // enough tokens are erased
+    const size_t n = trigram_index_t::COMPACT_POSTINGS_MAX * 4;
+    std::vector<std::string> tokens;
+    for(size_t i = 0; i < n; i++) {
+        tokens.push_back("abc" + std::to_string(100000 + i));
+    }
+
+    trigram_index_t index;
+    for(size_t i = 0; i < trigram_index_t::COMPACT_POSTINGS_MAX; i++) {
+        index.insert(tokens[i]);
+    }
+    ASSERT_EQ(0u, index.num_compressed_trigrams());
+
+    for(size_t i = trigram_index_t::COMPACT_POSTINGS_MAX; i < n; i++) {
+        index.insert(tokens[i]);
+    }
+    ASSERT_GT(index.num_compressed_trigrams(), 0u);
+    ASSERT_EQ(n, search(index, "abc").size());
+    ASSERT_EQ((std::vector<std::string>{"abc100123"}), search(index, "c100123"));
+
+    // erase all but COMPACT_POSTINGS_MIN tokens: every list is back to a plain array, results stay exact
+    for(size_t i = trigram_index_t::COMPACT_POSTINGS_MIN; i < n; i++) {
+        index.erase(tokens[i]);
+    }
+    ASSERT_EQ(0u, index.num_compressed_trigrams());
+    ASSERT_EQ(trigram_index_t::COMPACT_POSTINGS_MIN, search(index, "abc").size());
+
+    // and grows back into a compressed list, reusing recycled ids
+    for(size_t i = trigram_index_t::COMPACT_POSTINGS_MIN; i < n; i++) {
+        index.insert(tokens[i]);
+    }
+    ASSERT_GT(index.num_compressed_trigrams(), 0u);
+    ASSERT_EQ(n, search(index, "abc").size());
+}
+
+TEST(TrigramIndexTest, RecycledIdsInsideCompressedLists) {
+    // ids freed in the middle of a compressed list are reused by later tokens and must land in order
+    const size_t n = trigram_index_t::COMPACT_POSTINGS_MAX * 8;
+    std::vector<std::string> tokens, fresh;
+    for(size_t i = 0; i < n; i++) {
+        tokens.push_back("xyz" + std::to_string(200000 + i));
+    }
+
+    trigram_index_t index;
+    for(const auto& t: tokens) {
+        index.insert(t);
+    }
+    for(size_t i = 0; i < n; i += 2) {
+        index.erase(tokens[i]);
+    }
+    for(size_t i = 0; i < n / 2; i++) {
+        fresh.push_back("xyz" + std::to_string(900000 + i));
+    }
+    for(const auto& t: fresh) {
+        index.insert(t);
+    }
+
+    ASSERT_EQ(n, index.num_tokens());
+    ASSERT_EQ(n, search(index, "xyz").size());
+    ASSERT_EQ(n / 2, search(index, "xyz9").size());
+    for(size_t i = 1; i < n; i += 2) {
+        ASSERT_TRUE(index.contains(tokens[i]));
+    }
 }

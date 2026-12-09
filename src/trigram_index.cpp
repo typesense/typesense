@@ -1,6 +1,83 @@
 #include "trigram_index.h"
 #include <algorithm>
 #include <iterator>
+#include "id_list.h"
+
+size_t trigram_index_t::postings_t::size() const {
+    return full != nullptr ? full->num_ids() : compact.size();
+}
+
+void trigram_index_t::postings_t::add(uint32_t id) {
+    if(full != nullptr) {
+        full->upsert(id);
+        return;
+    }
+
+    if(compact.empty() || compact.back() < id) {
+        // common case: fresh ids are the largest so far
+        compact.push_back(id);
+    } else {
+        auto it = std::lower_bound(compact.begin(), compact.end(), id);
+        if(it != compact.end() && *it == id) {
+            return;
+        }
+        compact.insert(it, id);  // recycled id
+    }
+
+    if(compact.size() > COMPACT_POSTINGS_MAX) {
+        full = new id_list_t(POSTINGS_BLOCK_SIZE);
+        for(uint32_t compact_id: compact) {
+            full->upsert(compact_id);
+        }
+        std::vector<uint32_t>().swap(compact);
+    }
+}
+
+void trigram_index_t::postings_t::remove(uint32_t id) {
+    if(full != nullptr) {
+        full->erase(id);
+        if(full->num_ids() <= COMPACT_POSTINGS_MIN) {
+            compact.clear();  // id_list_t::uncompress appends
+            full->uncompress(compact);
+            delete full;
+            full = nullptr;
+        }
+        return;
+    }
+
+    auto it = std::lower_bound(compact.begin(), compact.end(), id);
+    if(it != compact.end() && *it == id) {
+        compact.erase(it);
+    }
+}
+
+bool trigram_index_t::postings_t::contains(uint32_t id) const {
+    if(full != nullptr) {
+        return full->contains(id);
+    }
+    return std::binary_search(compact.begin(), compact.end(), id);
+}
+
+void trigram_index_t::postings_t::ids(std::vector<uint32_t>& out) const {
+    if(full != nullptr) {
+        out.clear();  // id_list_t::uncompress appends
+        full->uncompress(out);
+    } else {
+        out = compact;
+    }
+}
+
+void trigram_index_t::postings_t::release() {
+    delete full;
+    full = nullptr;
+    std::vector<uint32_t>().swap(compact);
+}
+
+trigram_index_t::~trigram_index_t() {
+    for(auto& kv: trigram_to_token_ids) {
+        kv.second.release();
+    }
+}
 
 bool trigram_index_t::infix_match(std::string_view token, std::string_view query,
                                   const size_t max_extra_prefix, const size_t max_extra_suffix) {
@@ -48,14 +125,7 @@ void trigram_index_t::insert(std::string_view token) {
     extract_trigrams(token, trigrams);
 
     for(uint32_t trigram: trigrams) {
-        auto& ids = trigram_to_token_ids[trigram];
-        if(ids.empty() || ids.back() < token_id) {
-            // common case: fresh ids are the largest so far
-            ids.push_back(token_id);
-        } else {
-            // recycled id
-            ids.insert(std::lower_bound(ids.begin(), ids.end(), token_id), token_id);
-        }
+        trigram_to_token_ids[trigram].add(token_id);
     }
 }
 
@@ -81,13 +151,11 @@ void trigram_index_t::erase(std::string_view token) {
             continue;
         }
 
-        auto& ids = list_it->second;
-        auto id_it = std::lower_bound(ids.begin(), ids.end(), token_id);
-        if(id_it != ids.end() && *id_it == token_id) {
-            ids.erase(id_it);
-        }
+        auto& postings = list_it->second;
+        postings.remove(token_id);
 
-        if(ids.empty()) {
+        if(postings.size() == 0) {
+            postings.release();
             trigram_to_token_ids.erase(list_it);
         }
     }
@@ -107,7 +175,7 @@ bool trigram_index_t::search(std::string_view query, const size_t max_extra_pref
     std::vector<uint32_t> trigrams;
     extract_trigrams(query, trigrams);
 
-    std::vector<const std::vector<uint32_t>*> lists;
+    std::vector<const postings_t*> lists;
     lists.reserve(trigrams.size());
 
     for(uint32_t trigram: trigrams) {
@@ -122,14 +190,28 @@ bool trigram_index_t::search(std::string_view query, const size_t max_extra_pref
     // intersect smallest lists first to shrink the candidate set as fast as possible
     std::sort(lists.begin(), lists.end(), [](const auto* a, const auto* b) { return a->size() < b->size(); });
 
-    std::vector<uint32_t> candidates = *lists[0];
+    std::vector<uint32_t> candidates;
+    lists[0]->ids(candidates);
+
+    std::vector<uint32_t> list_ids;
     std::vector<uint32_t> scratch;
 
     for(size_t i = 1; i < lists.size() && !candidates.empty(); i++) {
-        scratch.clear();
-        std::set_intersection(candidates.begin(), candidates.end(), lists[i]->begin(), lists[i]->end(),
-                              std::back_inserter(scratch));
-        candidates.swap(scratch);
+        const postings_t* list = lists[i];
+
+        if(candidates.size() * RANDOM_ACCESS_RATIO >= list->size()) {
+            // many candidates relative to the list: decoding it once and merging is cheaper than random access
+            list->ids(list_ids);
+            scratch.clear();
+            std::set_intersection(candidates.begin(), candidates.end(), list_ids.begin(), list_ids.end(),
+                                  std::back_inserter(scratch));
+            candidates.swap(scratch);
+        } else {
+            // few candidates left (the common case after the first lists): probe the list for each of them
+            candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                                            [list](uint32_t id) { return !list->contains(id); }),
+                             candidates.end());
+        }
     }
 
     // trigram containment is necessary but not sufficient: e.g. "abcxbcd" contains both trigrams of "abcd"
@@ -155,4 +237,12 @@ size_t trigram_index_t::num_tokens() const {
 
 size_t trigram_index_t::num_trigrams() const {
     return trigram_to_token_ids.size();
+}
+
+size_t trigram_index_t::num_compressed_trigrams() const {
+    size_t n = 0;
+    for(const auto& kv: trigram_to_token_ids) {
+        n += (kv.second.full != nullptr);
+    }
+    return n;
 }
