@@ -268,6 +268,8 @@ Option<Collection*> CollectionManager::init_collection(const nlohmann::json & co
                 field_obj[fields::symbols_to_index], field_obj[fields::cascade_delete], field_obj[fields::truncate_len],
                 field_obj[fields::track_missing_values]);
 
+        f.trigram = field_obj.value(fields::trigram, false);
+
         // value of `sort` depends on field type
         if(field_obj.count(fields::sort) == 0) {
             f.sort = f.is_num_sort_field();

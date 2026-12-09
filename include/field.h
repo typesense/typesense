@@ -56,6 +56,7 @@ namespace fields {
     static const std::string index = "index";
     static const std::string sort = "sort";
     static const std::string infix = "infix";
+    static const std::string trigram = "trigram";
     static const std::string locale = "locale";
     static const std::string nested = "nested";
     static const std::string nested_array = "nested_array";
@@ -122,6 +123,9 @@ struct field {
     std::string locale;
     bool sort;
     bool infix;
+
+    // maintain a trigram index to accelerate infix searches (trades memory for CPU); implies `infix`
+    bool trigram = false;
 
     bool nested;        // field inside an object
 
@@ -405,7 +409,7 @@ struct field {
     static field field_from_json(nlohmann::json json) {
         add_default_json_values(json);
 
-        return field(json[fields::name].get<std::string>(), json[fields::type].get<std::string>(),
+        field f(json[fields::name].get<std::string>(), json[fields::type].get<std::string>(),
                      json[fields::facet].get<bool>(),
                      json[fields::optional].get<bool>(),
                      json[fields::index].get<bool>(),
@@ -429,6 +433,8 @@ struct field {
                      json[fields::cascade_delete].get<bool>(),
                      json[fields::truncate_len].get<uint32_t>(),
                      json[fields::track_missing_values].get<bool>());
+        f.trigram = json.value(fields::trigram, false);
+        return f;
     }
 
     static Option<bool> fields_to_json_fields(const std::vector<field> & fields,

@@ -29,6 +29,7 @@
 #include "synonym_index.h"
 #include "curation.h"
 #include "vector_query_ops.h"
+#include "trigram_index.h"
 #include "hnswlib/hnswlib.h"
 #include "filter.h"
 #include "facet_index.h"
@@ -515,6 +516,9 @@ private:
     // infix field => value
     spp::sparse_hash_map<std::string, array_mapped_infix_t> infix_index;
 
+    // trigram field => trigram index (accelerates infix search on fields with `trigram: true`)
+    spp::sparse_hash_map<std::string, trigram_index_t*> trigram_index;
+
     // vector field => vector index
     spp::sparse_hash_map<std::string, hnsw_index_t*> vector_index;
 
@@ -785,6 +789,8 @@ public:
     const spp::sparse_hash_map<std::string, NumericTrie*>& _get_range_index() const;
 
     const spp::sparse_hash_map<std::string, array_mapped_infix_t>& _get_infix_index() const;
+
+    const spp::sparse_hash_map<std::string, trigram_index_t*>& _get_trigram_index() const;
 
     const spp::sparse_hash_map<std::string, hnsw_index_t*>& _get_vector_index() const;
 
