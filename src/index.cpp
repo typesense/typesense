@@ -130,6 +130,10 @@ Index::Index(const std::string& name, const uint32_t collection_id, const Store*
             infix_index.emplace(a_field.name, infix_sets);
         }
 
+        if(a_field.trigram) {
+            trigram_index.emplace(a_field.name, new trigram_index_t());
+        }
+
         if(a_field.track_missing_values) {
             field_missing_index.emplace(a_field.name, new id_list_t(ids_t::MAX_BLOCK_ELEMENTS));
         }
@@ -212,6 +216,13 @@ Index::~Index() {
     }
 
     infix_index.clear();
+
+    for(auto& kv: trigram_index) {
+        delete kv.second;
+        kv.second = nullptr;
+    }
+
+    trigram_index.clear();
 
     for(auto& name_tree: str_sort_index) {
         delete name_tree.second;
@@ -888,6 +899,10 @@ void Index::index_field_in_memory(const field& afield, std::vector<index_record>
                     auto strhash = StringUtils::hash_wy(token_offsets.first.c_str(), token_offsets.first.size());
                     const auto& infix_sets = infix_index.at(afield.name);
                     infix_sets[strhash % 4]->insert(token_offsets.first);
+                }
+
+                if(afield.trigram) {
+                    trigram_index.at(afield.name)->insert(token_offsets.first);
                 }
             }
         }
@@ -3248,13 +3263,43 @@ Option<bool> Index::search_infix_leaves(const std::string& query, const std::str
                                                                    "search by specifying `infix: true` in the schema.");
     }
 
+    auto search_tree = search_index.at(field_name);
+
+    // Fast path: use the trigram index (if enabled on the field) to narrow the candidate tokens instead of scanning
+    // every token. Queries shorter than a trigram are not served by the index and fall through to the full scan.
+    auto trigram_it = trigram_index.find(field_name);
+    if(trigram_it != trigram_index.end()) {
+        std::vector<art_leaf*> trigram_leaves;
+
+        auto on_match = [&](const std::string& token) {
+            art_leaf* l = (art_leaf *) art_search(search_tree, (const unsigned char *) token.c_str(),
+                                                  token.size()+1);
+            if(l != nullptr) {
+                trigram_leaves.push_back(l);
+            }
+        };
+
+        auto should_stop = [&]() {
+            uint64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+            if((now_us - search_begin_us) > search_stop_us) {
+                search_cutoff = true;
+                return true;
+            }
+            return false;
+        };
+
+        if(trigram_it->second->search(query, max_extra_prefix, max_extra_suffix, on_match, should_stop)) {
+            leaves.insert(leaves.end(), trigram_leaves.begin(), trigram_leaves.end());
+            return Option<bool>(true);
+        }
+    }
+
     auto infix_sets = infix_maps_it->second;
 
     size_t num_processed = 0;
     std::mutex m_process;
     std::condition_variable cv_process;
-
-    auto search_tree = search_index.at(field_name);
 
     const auto parent_search_begin = search_begin_us;
     const auto parent_search_stop_ms = search_stop_us;
@@ -3277,9 +3322,7 @@ Option<bool> Index::search_infix_leaves(const std::string& query, const std::str
                 it.key(key_buffer);
                 num_iterated++;
 
-                auto start_index = key_buffer.find(query);
-                if(start_index != std::string::npos && start_index <= max_extra_prefix &&
-                   (key_buffer.size() - (start_index + query.size())) <= max_extra_suffix) {
+                if(trigram_index_t::infix_match(key_buffer, query, max_extra_prefix, max_extra_suffix)) {
                     art_leaf* l = (art_leaf *) art_search(search_tree,
                                                           (const unsigned char *) key_buffer.c_str(),
                                                           key_buffer.size()+1);
@@ -7544,6 +7587,10 @@ void Index::remove_field(uint32_t seq_id, nlohmann::json& document, const std::s
                         const auto& infix_sets = infix_index.at(search_field.name);
                         infix_sets[strhash % 4]->erase(token);
                     }
+
+                    if(search_field.trigram) {
+                        trigram_index.at(search_field.name)->erase(token);
+                    }
                 }
             }
         }
@@ -7796,6 +7843,10 @@ const spp::sparse_hash_map<std::string, array_mapped_infix_t>& Index::_get_infix
     return infix_index;
 };
 
+const spp::sparse_hash_map<std::string, trigram_index_t*>& Index::_get_trigram_index() const {
+    return trigram_index;
+}
+
 const spp::sparse_hash_map<std::string, hnsw_index_t*>& Index::_get_vector_index() const {
     return vector_index;
 }
@@ -7871,6 +7922,10 @@ void Index::refresh_schemas(const std::vector<field>& new_fields, const std::vec
             }
 
             infix_index.emplace(new_field.name, infix_sets);
+        }
+
+        if(new_field.trigram) {
+            trigram_index.emplace(new_field.name, new trigram_index_t());
         }
 
         if(new_field.track_missing_values) {
@@ -7952,6 +8007,11 @@ void Index::refresh_schemas(const std::vector<field>& new_fields, const std::vec
             }
 
             infix_index.erase(del_field.name);
+        }
+
+        if(del_field.trigram) {
+            delete trigram_index[del_field.name];
+            trigram_index.erase(del_field.name);
         }
 
         if(del_field.num_dim) {
