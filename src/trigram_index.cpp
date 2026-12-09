@@ -2,14 +2,14 @@
 #include <algorithm>
 #include <iterator>
 
-bool trigram_index_t::infix_match(const std::string& token, const std::string& query,
+bool trigram_index_t::infix_match(std::string_view token, std::string_view query,
                                   const size_t max_extra_prefix, const size_t max_extra_suffix) {
     auto start_index = token.find(query);
-    return start_index != std::string::npos && start_index <= max_extra_prefix &&
+    return start_index != std::string_view::npos && start_index <= max_extra_prefix &&
            (token.size() - (start_index + query.size())) <= max_extra_suffix;
 }
 
-void trigram_index_t::extract_trigrams(const std::string& str, std::vector<uint32_t>& trigrams) {
+void trigram_index_t::extract_trigrams(std::string_view str, std::vector<uint32_t>& trigrams) {
     if(str.size() < TRIGRAM_LEN) {
         return;
     }
@@ -25,8 +25,8 @@ void trigram_index_t::extract_trigrams(const std::string& str, std::vector<uint3
     trigrams.erase(std::unique(trigrams.begin() + start, trigrams.end()), trigrams.end());
 }
 
-void trigram_index_t::insert(const std::string& token) {
-    if(token.size() < TRIGRAM_LEN || token_to_id.count(std::string_view(token)) != 0) {
+void trigram_index_t::insert(std::string_view token) {
+    if(token.size() < TRIGRAM_LEN || token_to_id.count(token) != 0) {
         // tokens shorter than a trigram can only match queries shorter than a trigram, which are never served
         // by this index, so we don't need to store them
         return;
@@ -42,7 +42,7 @@ void trigram_index_t::insert(const std::string& token) {
         id_to_token.push_back(token);
     }
 
-    token_to_id.emplace(std::string_view(id_to_token[token_id]), token_id);
+    token_to_id.emplace(token, token_id);
 
     std::vector<uint32_t> trigrams;
     extract_trigrams(token, trigrams);
@@ -59,21 +59,21 @@ void trigram_index_t::insert(const std::string& token) {
     }
 }
 
-void trigram_index_t::erase(const std::string& token) {
-    auto token_it = token_to_id.find(std::string_view(token));
+void trigram_index_t::erase(std::string_view token) {
+    auto token_it = token_to_id.find(token);
     if(token_it == token_to_id.end()) {
         return;
     }
 
     const uint32_t token_id = token_it->second;
-    token_to_id.erase(token_it);
 
-    // release the string's heap buffer (if any) and recycle the slot
-    std::string().swap(id_to_token[token_id]);
-    free_ids.push_back(token_id);
-
+    // `token` may be a different buffer holding the same bytes as the indexed view: either works for trigrams
     std::vector<uint32_t> trigrams;
     extract_trigrams(token, trigrams);
+
+    token_to_id.erase(token_it);
+    id_to_token[token_id] = std::string_view();
+    free_ids.push_back(token_id);
 
     for(uint32_t trigram: trigrams) {
         auto list_it = trigram_to_token_ids.find(trigram);
@@ -93,12 +93,12 @@ void trigram_index_t::erase(const std::string& token) {
     }
 }
 
-bool trigram_index_t::contains(const std::string& token) const {
-    return token_to_id.count(std::string_view(token)) != 0;
+bool trigram_index_t::contains(std::string_view token) const {
+    return token_to_id.count(token) != 0;
 }
 
-bool trigram_index_t::search(const std::string& query, const size_t max_extra_prefix, const size_t max_extra_suffix,
-                             const std::function<void(const std::string&)>& on_match,
+bool trigram_index_t::search(std::string_view query, const size_t max_extra_prefix, const size_t max_extra_suffix,
+                             const std::function<void(std::string_view)>& on_match,
                              const std::function<bool()>& should_stop) const {
     if(query.size() < TRIGRAM_LEN) {
         return false;
@@ -140,7 +140,7 @@ bool trigram_index_t::search(const std::string& query, const size_t max_extra_pr
             break;
         }
 
-        const std::string& token = id_to_token[token_id];
+        std::string_view token = id_to_token[token_id];
         if(infix_match(token, query, max_extra_prefix, max_extra_suffix)) {
             on_match(token);
         }

@@ -8,7 +8,7 @@ namespace {
                                     size_t max_extra_prefix = INT16_MAX, size_t max_extra_suffix = INT16_MAX) {
         std::vector<std::string> matches;
         bool served = index.search(query, max_extra_prefix, max_extra_suffix,
-                                   [&](const std::string& token) { matches.push_back(token); });
+                                   [&](std::string_view token) { matches.emplace_back(token); });
         EXPECT_TRUE(served);
         std::sort(matches.begin(), matches.end());
         return matches;
@@ -62,8 +62,8 @@ TEST(TrigramIndexTest, ShortQueriesAreNotServed) {
     index.insert("running");
 
     bool called = false;
-    ASSERT_FALSE(index.search("nn", INT16_MAX, INT16_MAX, [&](const std::string&) { called = true; }));
-    ASSERT_FALSE(index.search("", INT16_MAX, INT16_MAX, [&](const std::string&) { called = true; }));
+    ASSERT_FALSE(index.search("nn", INT16_MAX, INT16_MAX, [&](std::string_view) { called = true; }));
+    ASSERT_FALSE(index.search("", INT16_MAX, INT16_MAX, [&](std::string_view) { called = true; }));
     ASSERT_FALSE(called);
 }
 
@@ -148,10 +148,10 @@ TEST(TrigramIndexTest, MatchesBruteForceOnRandomData) {
     trigram_index_t index;
     std::set<std::string> tokens;
 
+    // the index keeps views of the inserted bytes, so tokens live in the (node based) set while indexed
     for(size_t i = 0; i < 2000; i++) {
-        auto token = random_str(len_dist(rng));
+        const std::string& token = *tokens.insert(random_str(len_dist(rng))).first;
         index.insert(token);
-        tokens.insert(token);
     }
 
     // erase a random subset
@@ -181,4 +181,59 @@ TEST(TrigramIndexTest, MatchesBruteForceOnRandomData) {
 
         ASSERT_EQ(expected, search(index, query, max_extra_prefix, max_extra_suffix)) << "query: " << query;
     }
+}
+
+TEST(TrigramIndexTest, KeepsViewsOfCallerBytes) {
+    // the index must not copy tokens: matches point into the caller's buffers
+    const std::string running = "running";
+    const std::string cunning = "cunning";
+
+    trigram_index_t index;
+    index.insert(running);
+    index.insert(cunning);
+
+    std::vector<const char*> match_ptrs;
+    ASSERT_TRUE(index.search("unni", INT16_MAX, INT16_MAX,
+                             [&](std::string_view token) { match_ptrs.push_back(token.data()); }));
+    std::sort(match_ptrs.begin(), match_ptrs.end());
+    std::vector<const char*> expected = {running.data(), cunning.data()};
+    std::sort(expected.begin(), expected.end());
+    ASSERT_EQ(expected, match_ptrs);
+
+    // a different buffer holding the same bytes finds and erases the token
+    const std::string other_buffer = std::string("runn") + "ing";
+    ASSERT_TRUE(index.contains(other_buffer));
+    index.erase(other_buffer);
+    ASSERT_FALSE(index.contains(running));
+    ASSERT_EQ((std::vector<std::string>{"cunning"}), search(index, "unni"));
+}
+
+TEST(TrigramIndexTest, RecycledIdsKeepListsSorted) {
+    // erase + insert reuses token ids, which must be inserted in order into existing posting lists
+    std::vector<std::string> tokens;
+    for(int i = 0; i < 300; i++) {
+        tokens.push_back("tok" + std::to_string(1000 + i) + "abc");
+    }
+
+    trigram_index_t index;
+    for(const auto& t: tokens) {
+        index.insert(t);
+    }
+
+    for(int i = 0; i < 300; i += 3) {
+        index.erase(tokens[i]);
+    }
+
+    std::vector<std::string> fresh;
+    for(int i = 0; i < 100; i++) {
+        fresh.push_back("new" + std::to_string(5000 + i) + "abc");
+    }
+    for(const auto& t: fresh) {
+        index.insert(t);
+    }
+
+    ASSERT_EQ(300u - 100u + 100u, index.num_tokens());
+    ASSERT_EQ(300u, search(index, "abc").size());
+    ASSERT_EQ(100u, search(index, "new").size());
+    ASSERT_EQ(200u, search(index, "tok").size());
 }

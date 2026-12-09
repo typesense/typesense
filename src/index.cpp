@@ -900,10 +900,6 @@ void Index::index_field_in_memory(const field& afield, std::vector<index_record>
                     const auto& infix_sets = infix_index.at(afield.name);
                     infix_sets[strhash % 4]->insert(token_offsets.first);
                 }
-
-                if(afield.trigram) {
-                    trigram_index.at(afield.name)->insert(token_offsets.first);
-                }
             }
         }
 
@@ -915,6 +911,7 @@ void Index::index_field_in_memory(const field& afield, std::vector<index_record>
         }
 
         art_tree *t = tree_it->second;
+        trigram_index_t* field_trigram_index = afield.trigram ? trigram_index.at(afield.name) : nullptr;
 
         for(auto& token_to_doc: token_to_doc_offsets) {
             const std::string& token = token_to_doc.first;
@@ -925,6 +922,15 @@ void Index::index_field_in_memory(const field& afield, std::vector<index_record>
 
             //LOG(INFO) << "key: " << key << ", art_doc.id: " << art_doc.id;
             art_inserts(t, key, key_len, max_score, documents);
+
+            if(field_trigram_index != nullptr) {
+                // The trigram index does not copy tokens: it keeps a view of the key held by the token's ART leaf,
+                // which stays at the same address until the leaf is deleted (see remove_field).
+                const auto* leaf = (const art_leaf*) art_search(t, key, key_len);
+                if(leaf != nullptr) {
+                    field_trigram_index->insert(std::string_view((const char*) leaf->key, leaf->key_len - 1));
+                }
+            }
         }
     }
 
@@ -3271,8 +3277,9 @@ Option<bool> Index::search_infix_leaves(const std::string& query, const std::str
     if(trigram_it != trigram_index.end()) {
         std::vector<art_leaf*> trigram_leaves;
 
-        auto on_match = [&](const std::string& token) {
-            art_leaf* l = (art_leaf *) art_search(search_tree, (const unsigned char *) token.c_str(),
+        auto on_match = [&](std::string_view token) {
+            // `token` views an ART leaf key, which is followed by its terminating \0 char
+            art_leaf* l = (art_leaf *) art_search(search_tree, (const unsigned char *) token.data(),
                                                   token.size()+1);
             if(l != nullptr) {
                 trigram_leaves.push_back(l);
@@ -7579,6 +7586,11 @@ void Index::remove_field(uint32_t seq_id, nlohmann::json& document, const std::s
             if(leaf != nullptr) {
                 posting_t::erase(leaf->values, seq_id);
                 if (posting_t::num_ids(leaf->values) == 0) {
+                    if(search_field.trigram) {
+                        // must happen before art_delete: the trigram index views the key bytes owned by the leaf
+                        trigram_index.at(search_field.name)->erase(token);
+                    }
+
                     void* values = art_delete(search_index.at(field_name), key, key_len);
                     posting_t::destroy_list(values);
 
@@ -7586,10 +7598,6 @@ void Index::remove_field(uint32_t seq_id, nlohmann::json& document, const std::s
                         auto strhash = StringUtils::hash_wy(key, token.size());
                         const auto& infix_sets = infix_index.at(search_field.name);
                         infix_sets[strhash % 4]->erase(token);
-                    }
-
-                    if(search_field.trigram) {
-                        trigram_index.at(search_field.name)->erase(token);
                     }
                 }
             }
