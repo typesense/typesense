@@ -103,26 +103,10 @@ class OpenAIEmbedder : public RemoteEmbedder {
         std::string openai_url = "https://api.openai.com";
 
         static std::string get_openai_create_embedding_url(const std::string& openai_url, const std::string& openai_create_embedding_suffix = "") {
-            return openai_url.back() == '/' ? openai_url + OPENAI_CREATE_EMBEDDING : openai_url + "/" + openai_create_embedding_suffix;
-        }
-        
-        static std::string get_embedding_url_for_config(const std::string& openai_url, const std::string& openai_path) {
-            if (openai_url != "https://api.openai.com") {
-                // For custom URLs, check if they already contain the expected path
-                if (openai_url.find("/v1/embeddings") != std::string::npos) {
-                    return openai_url;
-                } else if (openai_url.find("/v1") != std::string::npos) {
-                    return openai_url + "/embeddings";
-                } else {
-                    return openai_url + "/v1/embeddings";
-                }
-            } else {
-                return get_openai_create_embedding_url(openai_url, openai_path);
+            if (openai_url.empty()) {
+                return "/" + openai_create_embedding_suffix;
             }
-        }
-        
-        std::string get_embedding_url() const {
-            return get_embedding_url_for_config(openai_url, openai_create_embedding_suffix);
+            return openai_url.back() == '/' ? openai_url + OPENAI_CREATE_EMBEDDING : openai_url + "/" + openai_create_embedding_suffix;
         }
         friend class AzureEmbedder;
         enum OpenAIEmbedderType {
@@ -133,6 +117,29 @@ class OpenAIEmbedder : public RemoteEmbedder {
         static embedding_res_t embed_query(const std::string url, const std::string& text, const size_t remote_embedder_timeout_ms, const size_t remote_embedding_num_tries, const std::string& api_key, const size_t num_dims, const bool has_custom_dims, const std::string& model_name, const OpenAIEmbedderType embedder_type);
         static nlohmann::json get_error_json(const nlohmann::json& req_body, long res_code, const std::string& res_body, const std::string& url);
     public:
+        static std::string get_embedding_url_for_config(const std::string& openai_url, const std::string& openai_path = OPENAI_CREATE_EMBEDDING) {
+            std::string normalized_url = openai_url;
+            while (!normalized_url.empty() && normalized_url.back() == '/') {
+                normalized_url.pop_back();
+            }
+
+            if (normalized_url != "https://api.openai.com") {
+                // For custom URLs, check if they already contain the expected path
+                if (normalized_url.find("/v1/embeddings") != std::string::npos) {
+                    return normalized_url;
+                } else if (normalized_url.find("/v1") != std::string::npos) {
+                    return normalized_url + "/embeddings";
+                } else {
+                    return normalized_url + "/v1/embeddings";
+                }
+            } else {
+                return get_openai_create_embedding_url(normalized_url, openai_path);
+            }
+        }
+
+        std::string get_embedding_url() const {
+            return get_embedding_url_for_config(openai_url, openai_create_embedding_suffix);
+        }
         OpenAIEmbedder(const std::string& openai_model_path, const std::string& api_key, const size_t num_dims, const bool has_custom_dims, const nlohmann::json& model_config);
         static Option<bool> is_model_valid(const nlohmann::json& model_config, size_t& num_dims, const bool has_custom_dims);
         embedding_res_t embed_query(const std::string& text, const size_t remote_embedder_timeout_ms = 5000, const size_t remote_embedding_num_tries = 2) override;
