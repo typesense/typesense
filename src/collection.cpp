@@ -1083,6 +1083,17 @@ nlohmann::json Collection::add_many(std::vector<std::string>& json_lines, nlohma
     std::set<std::string> batch_doc_ids;
     bool found_batch_new_field = false;
 
+    // Copies of the collection's field maps, so that `detect_new_fields` runs without the collection lock.
+    // Copying them costs time linear in the schema size, so we copy once and refresh only after a document
+    // changes them. Writes to a collection run one at a time, so no other writer changes the schema meanwhile.
+    std::string fallback_field_type_copy;
+    std::unordered_map<std::string, field> dynamic_fields_copy;
+    tsl::htrie_map<char, field> nested_fields_copy;
+    spp::sparse_hash_map<std::string, reference_info_t> reference_fields_copy;
+    tsl::htrie_map<char, field> search_schema_copy;
+    tsl::htrie_set<char> object_reference_fields_copy;
+    bool field_copies_stale = true;
+
     for(size_t i=0; i < json_lines.size(); i++) {
         const std::string & json_line = json_lines[i];
         Option<doc_seq_id_t> doc_seq_id_op = to_doc(json_line, document, operation, dirty_values, id);
@@ -1116,14 +1127,7 @@ nlohmann::json Collection::add_many(std::vector<std::string>& json_lines, nlohma
 
             batch_doc_ids.insert(doc_id);
 
-            std::string fallback_field_type_copy;
-            std::unordered_map<std::string, field> dynamic_fields_copy;
-            tsl::htrie_map<char, field> nested_fields_copy;
-            spp::sparse_hash_map<std::string, reference_info_t> reference_fields_copy;
-
-            tsl::htrie_map<char, field> search_schema_copy;
-            tsl::htrie_set<char> object_reference_fields_copy;
-            {
+            if(field_copies_stale) {
                 std::shared_lock lock(mutex);
                 fallback_field_type_copy = fallback_field_type;
                 dynamic_fields_copy = dynamic_fields;
@@ -1131,7 +1135,10 @@ nlohmann::json Collection::add_many(std::vector<std::string>& json_lines, nlohma
                 reference_fields_copy = reference_fields;
                 search_schema_copy = search_schema;
                 object_reference_fields_copy = object_reference_fields;
+                field_copies_stale = false;
             }
+
+            const size_t object_reference_fields_count = object_reference_fields_copy.size();
 
             // if `fallback_field_type` or `dynamic_fields` is enabled, update schema first before indexing
             if(!fallback_field_type_copy.empty() || !dynamic_fields_copy.empty() || !nested_fields_copy.empty() ||
@@ -1147,6 +1154,12 @@ nlohmann::json Collection::add_many(std::vector<std::string>& json_lines, nlohma
                                                                reference_fields_copy, object_reference_fields_copy);
                 if(!new_fields_op.ok()) {
                     record.index_failure(new_fields_op.code(), new_fields_op.error());
+                }
+
+                // `detect_new_fields` adds to `nested_fields_copy` only for fields it also returns in `new_fields`,
+                // and to `object_reference_fields_copy` for object reference helpers.
+                if(!new_fields.empty() || object_reference_fields_copy.size() != object_reference_fields_count) {
+                    field_copies_stale = true;
                 }
             }
         }
