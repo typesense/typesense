@@ -5758,6 +5758,60 @@ TEST_F(CollectionVectorTest, TestInvalidOpenAIURL) {
     ASSERT_EQ("OpenAI API error: ", collection_create_op.error());
 }
 
+TEST_F(CollectionVectorTest, TestOpenAIEmbeddingURLConstruction) {
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/"));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1"));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1///"));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/"));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434"));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/embeddings/"));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/embeddings"));
+    ASSERT_EQ("https://api.openai.com/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("https://api.openai.com", "v1/embeddings"));
+    ASSERT_EQ("https://api.openai.com/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config("https://api.openai.com/", "v1/embeddings"));
+    ASSERT_EQ("https://api.openai.com/v1/custom",
+              OpenAIEmbedder::get_embedding_url_for_config("https://api.openai.com/", "v1/custom"));
+    ASSERT_EQ("https://example.com/v1/embeddings?api-version=2024",
+              OpenAIEmbedder::get_embedding_url_for_config("https://example.com/v1/embeddings?api-version=2024"));
+    ASSERT_EQ("/v1/embeddings",
+              OpenAIEmbedder::get_embedding_url_for_config(""));
+
+    nlohmann::json v1_slash_config = R"({
+        "model_name": "openai/qwen3-embedding:0.6b",
+        "api_key": "ollama",
+        "url": "http://localhost:11434/v1/"
+    })"_json;
+    OpenAIEmbedder v1_slash_embedder("openai/qwen3-embedding:0.6b", "ollama", 0, false, v1_slash_config);
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", v1_slash_embedder.get_embedding_url());
+
+    auto err_json = v1_slash_embedder.get_error_json(nlohmann::json::object(), 500, "{}");
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", err_json["request"]["url"]);
+
+    nlohmann::json base_slash_config = R"({
+        "model_name": "openai/qwen3-embedding:0.6b",
+        "api_key": "ollama",
+        "url": "http://localhost:11434/"
+    })"_json;
+    OpenAIEmbedder base_slash_embedder("openai/qwen3-embedding:0.6b", "ollama", 0, false, base_slash_config);
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", base_slash_embedder.get_embedding_url());
+
+    nlohmann::json full_slash_config = R"({
+        "model_name": "openai/qwen3-embedding:0.6b",
+        "api_key": "ollama",
+        "url": "http://localhost:11434/v1/embeddings/"
+    })"_json;
+    OpenAIEmbedder full_slash_embedder("openai/qwen3-embedding:0.6b", "ollama", 0, false, full_slash_config);
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", full_slash_embedder.get_embedding_url());
+}
+
 TEST_F(CollectionVectorTest, TestRestoringImages) {
     nlohmann::json schema_json = R"({
         "name": "test",
