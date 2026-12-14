@@ -18,11 +18,12 @@ env:
   BAZEL_DISK_CACHE: main-jan21-2026
   # only a push to the default branch saves the disk cache; every other run only reads it
   SAVES_CACHE: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
-
+  # bump when the server build toolchain or compilation profile changes
+  SERVER_BUILD_PROFILE: ubuntu22-x64-v1
 jobs:
   # without a cache the build compiles everything, so it goes to COLD_RUNNER; skipped when that isn't set
   cache-probe:
-    if: vars.COLD_RUNNER != '' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository)
+    if: vars.COLD_RUNNER != ''
     runs-on: ubuntu-22.04
     outputs:
       warm: ${{ steps.lookup.outputs.cache-matched-key != '' }}
@@ -44,10 +45,11 @@ jobs:
             ${{ env.SAVES_CACHE != 'true' && format('bazel-disk-{0}-{1}-', env.BAZEL_DISK_CACHE, steps.week.outputs.last_week) || '' }}
           lookup-only: true
 
-  # builds only the server, so the API tests start without waiting for the C++ suite
+  # builds only the server, so the API tests start without waiting for the C++ suite.
+  # every PR also needs a simulated merge build for the benchmarks
   build:
     needs: cache-probe
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    if: ${{ !cancelled() }}
     runs-on: ${{ needs.cache-probe.outputs.warm == 'true' && (vars.TEST_RUNNER || 'ubuntu-22.04') || (vars.COLD_RUNNER || vars.TEST_RUNNER || 'ubuntu-22.04') }}
 
     steps:
@@ -56,7 +58,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore server binary
+        id: server-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/server-build
+          key: typesense-server-${{ env.SERVER_BUILD_PROFILE }}-${{ runner.os }}-${{ runner.arch }}-${{ needs.cache-probe.outputs.warm == 'true' && (vars.TEST_RUNNER || 'ubuntu-22.04') || (vars.COLD_RUNNER || vars.TEST_RUNNER || 'ubuntu-22.04') }}-${{ github.sha }}
       - uses: ./.github/actions/bazel-setup
+        if: steps.server-cache.outputs.cache-hit != 'true'
         with:
           cache-name: ${{ env.BAZEL_DISK_CACHE }}
           saves-cache: ${{ env.SAVES_CACHE }}
@@ -64,17 +73,18 @@ jobs:
           last-week: ${{ needs.cache-probe.outputs.last_week }}
 
       - name: Build Typesense
-        run: bazel build //:typesense-server
-
-      # Source: https://github.com/actions/upload-artifact/issues/92#issuecomment-1080347032
-      - name: Set BAZEL_BIN_FULL_PATH
-        run: echo "BAZEL_BIN_FULL_PATH=$(readlink -f bazel-bin)" >> $GITHUB_ENV
-
+        if: steps.server-cache.outputs.cache-hit != 'true'
+        run: |
+          bazel build //:typesense-server
+          mkdir -p "$RUNNER_TEMP/server-build"
+          # Source: https://github.com/actions/upload-artifact/issues/92#issuecomment-1080347032
+          cp "$(readlink -f bazel-bin)/typesense-server" "$RUNNER_TEMP/server-build/typesense-server"
       - name: Save build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: typesense-server
-          path: ${{ env.BAZEL_BIN_FULL_PATH }}/typesense-server
+          path: ${{ runner.temp }}/server-build/typesense-server
+          if-no-files-found: error
 
   test:
     needs: cache-probe
@@ -126,7 +136,8 @@ jobs:
 
   api-tests:
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    # a same-repo PR is already API-tested by its branch's push run
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-22.04
     # a passing run takes a few minutes; this bounds a hang
     timeout-minutes: 10
@@ -277,3 +288,106 @@ jobs:
         run: |
           docker stop tei-container || true
           docker rm tei-container || true
+
+  build-baseline:
+    needs: cache-probe
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ${{ needs.cache-probe.outputs.warm == 'true' && (vars.TEST_RUNNER || 'ubuntu-22.04') || (vars.COLD_RUNNER || vars.TEST_RUNNER || 'ubuntu-22.04') }}
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Restore baseline binary
+        id: server-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/server-build
+          key: typesense-server-${{ env.SERVER_BUILD_PROFILE }}-${{ runner.os }}-${{ runner.arch }}-${{ needs.cache-probe.outputs.warm == 'true' && (vars.TEST_RUNNER || 'ubuntu-22.04') || (vars.COLD_RUNNER || vars.TEST_RUNNER || 'ubuntu-22.04') }}-${{ github.event.pull_request.base.sha }}
+      - uses: ./.github/actions/bazel-setup
+        if: steps.server-cache.outputs.cache-hit != 'true'
+        with:
+          cache-name: ${{ env.BAZEL_DISK_CACHE }}
+          saves-cache: 'false'
+          week: ${{ needs.cache-probe.outputs.week }}
+          last-week: ${{ needs.cache-probe.outputs.last_week }}
+      - name: Build baseline
+        if: steps.server-cache.outputs.cache-hit != 'true'
+        run: |
+          bazel build //:typesense-server
+          mkdir -p "$RUNNER_TEMP/server-build"
+          cp bazel-bin/typesense-server "$RUNNER_TEMP/server-build/typesense-server"
+      - name: Upload baseline binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: typesense-server-baseline
+          path: ${{ runner.temp }}/server-build/typesense-server
+          if-no-files-found: error
+
+  benchmark:
+    name: Benchmark regression tests
+    needs: [build, build-baseline]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Verify builds succeeded
+        if: needs.build.result != 'success' || needs.build-baseline.result != 'success'
+        run: exit 1
+      - name: Checkout benchmark repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: typesense/typesense-benchmark
+          ref: main
+          path: benchmark
+          persist-credentials: false
+      - name: Download baseline binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typesense-server-baseline
+          path: binaries/baseline
+      - name: Download candidate binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typesense-server
+          path: binaries/candidate
+      - name: Make binaries executable
+        run: chmod +x binaries/{baseline,candidate}/typesense-server
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install benchmark dependencies
+        working-directory: benchmark
+        run: python -m pip install -r requirements.txt
+      - name: Run comparative benchmarks
+        working-directory: benchmark
+        env:
+          BASELINE_SHA: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          python benchmark.py \
+            --baseline-binary "$GITHUB_WORKSPACE/binaries/baseline/typesense-server" \
+            --candidate-binary "$GITHUB_WORKSPACE/binaries/candidate/typesense-server" \
+            --baseline-version "$BASELINE_SHA" \
+            --candidate-version "$CANDIDATE_SHA" \
+            --suite all --output-dir results
+      - name: Publish benchmark summary
+        if: always()
+        run: |
+          if [ -f benchmark/results/report.md ]; then
+            cat benchmark/results/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Benchmark report unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: benchmark-results
+          path: benchmark/results/
+          retention-days: 30
+          if-no-files-found: warn
