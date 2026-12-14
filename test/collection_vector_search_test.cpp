@@ -6575,6 +6575,14 @@ nlohmann::json schema = R"({
     ASSERT_TRUE(add_op.ok());
 }
 
+TEST_F(CollectionVectorTest, OpenAICustomEmbeddingUrlWithTrailingSlash) {
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1", ""));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/", ""));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/", ""));
+    ASSERT_EQ("http://localhost:11434/v1/embeddings", OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/embeddings/", ""));
+    ASSERT_EQ("https://api.openai.com/v1/embeddings", OpenAIEmbedder::get_embedding_url_for_config("https://api.openai.com", "v1/embeddings"));
+}
+
 TEST_F(CollectionVectorTest, TestEmbedderCacheKeyIncludesDimensions) {
     // Test that embedder cache keys include num_dims for matryoshka models
     nlohmann::json model_config = R"({

@@ -106,21 +106,6 @@ class OpenAIEmbedder : public RemoteEmbedder {
             return openai_url.back() == '/' ? openai_url + OPENAI_CREATE_EMBEDDING : openai_url + "/" + openai_create_embedding_suffix;
         }
         
-        static std::string get_embedding_url_for_config(const std::string& openai_url, const std::string& openai_path) {
-            if (openai_url != "https://api.openai.com") {
-                // For custom URLs, check if they already contain the expected path
-                if (openai_url.find("/v1/embeddings") != std::string::npos) {
-                    return openai_url;
-                } else if (openai_url.find("/v1") != std::string::npos) {
-                    return openai_url + "/embeddings";
-                } else {
-                    return openai_url + "/v1/embeddings";
-                }
-            } else {
-                return get_openai_create_embedding_url(openai_url, openai_path);
-            }
-        }
-        
         std::string get_embedding_url() const {
             return get_embedding_url_for_config(openai_url, openai_create_embedding_suffix);
         }
@@ -134,6 +119,25 @@ class OpenAIEmbedder : public RemoteEmbedder {
         static nlohmann::json get_error_json(const nlohmann::json& req_body, long res_code, const std::string& res_body, const std::string& url);
     public:
         OpenAIEmbedder(const std::string& openai_model_path, const std::string& api_key, const size_t num_dims, const bool has_custom_dims, const nlohmann::json& model_config);
+        static std::string get_embedding_url_for_config(const std::string& url, const std::string& openai_path) {
+            if (url != "https://api.openai.com") {
+                // A trailing '/' (e.g. "http://localhost:11434/v1/") would otherwise give ".../v1//embeddings".
+                std::string openai_url = url;
+                while (!openai_url.empty() && openai_url.back() == '/') {
+                    openai_url.pop_back();
+                }
+                // For custom URLs, check if they already contain the expected path
+                if (openai_url.find("/v1/embeddings") != std::string::npos) {
+                    return openai_url;
+                } else if (openai_url.find("/v1") != std::string::npos) {
+                    return openai_url + "/embeddings";
+                } else {
+                    return openai_url + "/v1/embeddings";
+                }
+            } else {
+                return get_openai_create_embedding_url(url, openai_path);
+            }
+        }
         static Option<bool> is_model_valid(const nlohmann::json& model_config, size_t& num_dims, const bool has_custom_dims);
         embedding_res_t embed_query(const std::string& text, const size_t remote_embedder_timeout_ms = 5000, const size_t remote_embedding_num_tries = 2) override;
         std::vector<embedding_res_t> embed_documents(const std::vector<std::string>& inputs, const size_t remote_embedding_batch_size = 200,
