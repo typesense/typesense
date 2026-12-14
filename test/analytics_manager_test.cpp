@@ -825,6 +825,197 @@ TEST_F(AnalyticsManagerTest, PopularQueriesCompactionReleasesUserEntries) {
   ASSERT_EQ(0, search_analytics.get_popular_prefix_queries_user_count());
 }
 
+TEST_F(AnalyticsManagerTest, PopularPrefixFollowedByNoHitIsNotCounted) {
+  nlohmann::json products_schema = R"({
+      "name": "products",
+      "fields": [
+        {"name": "company_name", "type": "string" },
+        {"name": "num_employees", "type": "int32" }
+      ],
+      "default_sorting_field": "num_employees"
+  })"_json;
+
+  nlohmann::json queries_schema = R"({
+      "name": "queries",
+      "fields": [
+          {"name": "q", "type": "string"},
+          {"name": "count", "type": "int32"}
+      ]
+  })"_json;
+
+  auto coll_create_op = collectionManager.create_collection(products_schema);
+  ASSERT_TRUE(coll_create_op.ok());
+  auto coll = coll_create_op.get();
+  ASSERT_TRUE(collectionManager.create_collection(queries_schema).ok());
+
+  nlohmann::json doc;
+  doc["company_name"] = "Typesense";
+  doc["num_employees"] = 10;
+  ASSERT_TRUE(coll->add(doc.dump()).ok());
+
+  nlohmann::json rule = R"({
+    "name": "popular_queries_products",
+    "type": "popular_queries",
+    "collection": "products",
+    "event_type": "search",
+    "params": {
+      "destination_collection": "queries",
+      "limit": 1000
+    }
+  })"_json;
+  ASSERT_TRUE(analyticsManager.create_rule(rule, false, true, true).ok());
+
+  std::string results_json_str;
+  nlohmann::json embedded_params;
+  std::map<std::string, std::string> req_params = {
+    {"q", "type"},
+    {"query_by", "company_name"},
+    {"collection", "products"}
+  };
+
+  auto search_hits = [&](const char* user_id, const char* q) -> size_t {
+    req_params["x-typesense-user-id"] = user_id;
+    req_params["q"] = q;
+    auto results = CollectionManager::do_search(req_params, embedded_params, results_json_str, 0);
+    EXPECT_TRUE(results.ok());
+    if(!results.ok()) {
+      return static_cast<size_t>(-1);
+    }
+    return nlohmann::json::parse(results_json_str)["hits"].size();
+  };
+
+  // The burst continues into a query with no hits. Only a popular rule is configured.
+  ASSERT_EQ(1, search_hits("user1", "type"));
+  ASSERT_EQ(1, search_hits("user1", "typesen"));
+  ASSERT_EQ(0, search_hits("user1", "zzzz"));
+  // A burst that stays on hits still counts its final query.
+  ASSERT_EQ(1, search_hits("user2", "type"));
+  ASSERT_EQ(1, search_hits("user2", "typesen"));
+  ASSERT_EQ(1, search_hits("user2", "typesense"));
+
+  auto future_ts_us = std::chrono::duration_cast<std::chrono::microseconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count() + uint64_t(SearchAnalytics::QUERY_FINALIZATION_INTERVAL_MICROS) * 2;
+  search_analytics.compact_all_user_queries(future_ts_us);
+
+  auto counters = search_analytics.get_search_counter_events();
+  uint64_t typesen_count = 0;
+  uint64_t typesense_count = 0;
+  for(const auto& entry : counters["popular_queries_products"].query_counts) {
+    if(entry.first.query == "typesen") {
+      typesen_count = entry.second;
+    }
+    if(entry.first.query == "typesense") {
+      typesense_count = entry.second;
+    }
+  }
+  ASSERT_EQ(0, typesen_count);
+  ASSERT_EQ(1, typesense_count);
+  ASSERT_EQ(0, search_analytics.get_popular_prefix_queries_size());
+  ASSERT_EQ(0, search_analytics.get_nohits_prefix_queries_size());
+}
+
+TEST_F(AnalyticsManagerTest, NoHitAndPopularQueriesShareOneBurst) {
+  nlohmann::json products_schema = R"({
+      "name": "products",
+      "fields": [
+        {"name": "company_name", "type": "string" },
+        {"name": "num_employees", "type": "int32" }
+      ],
+      "default_sorting_field": "num_employees"
+  })"_json;
+
+  nlohmann::json queries_schema = R"({
+      "name": "queries",
+      "fields": [
+          {"name": "q", "type": "string"},
+          {"name": "count", "type": "int32"}
+      ]
+  })"_json;
+
+  auto coll_create_op = collectionManager.create_collection(products_schema);
+  ASSERT_TRUE(coll_create_op.ok());
+  auto coll = coll_create_op.get();
+  ASSERT_TRUE(collectionManager.create_collection(queries_schema).ok());
+
+  nlohmann::json doc;
+  doc["company_name"] = "Typesense";
+  doc["num_employees"] = 10;
+  ASSERT_TRUE(coll->add(doc.dump()).ok());
+
+  nlohmann::json popular_rule = R"({
+    "name": "popular_queries_products",
+    "type": "popular_queries",
+    "collection": "products",
+    "event_type": "search",
+    "params": {
+      "destination_collection": "queries",
+      "limit": 1000
+    }
+  })"_json;
+  nlohmann::json nohits_rule = R"({
+    "name": "nohits_queries_products",
+    "type": "nohits_queries",
+    "collection": "products",
+    "event_type": "search",
+    "params": {
+      "destination_collection": "queries",
+      "limit": 1000
+    }
+  })"_json;
+  ASSERT_TRUE(analyticsManager.create_rule(popular_rule, false, true, true).ok());
+  ASSERT_TRUE(analyticsManager.create_rule(nohits_rule, false, true, true).ok());
+
+  std::string results_json_str;
+  nlohmann::json embedded_params;
+  std::map<std::string, std::string> req_params = {
+    {"q", "type"},
+    {"query_by", "company_name"},
+    {"collection", "products"}
+  };
+
+  auto search_hits = [&](const char* user_id, const char* q) -> size_t {
+    req_params["x-typesense-user-id"] = user_id;
+    req_params["q"] = q;
+    auto results = CollectionManager::do_search(req_params, embedded_params, results_json_str, 0);
+    EXPECT_TRUE(results.ok());
+    if(!results.ok()) {
+      return static_cast<size_t>(-1);
+    }
+    return nlohmann::json::parse(results_json_str)["hits"].size();
+  };
+
+  ASSERT_EQ(1, search_hits("hit_only", "type"));
+  ASSERT_EQ(0, search_hits("miss_only", "zzzz"));
+  ASSERT_EQ(1, search_hits("hit_then_miss", "type"));
+  ASSERT_EQ(0, search_hits("hit_then_miss", "zzzz"));
+  ASSERT_EQ(0, search_hits("miss_then_hit", "zzzz"));
+  ASSERT_EQ(1, search_hits("miss_then_hit", "type"));
+
+  auto future_ts_us = std::chrono::duration_cast<std::chrono::microseconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count() + uint64_t(SearchAnalytics::QUERY_FINALIZATION_INTERVAL_MICROS) * 2;
+  search_analytics.compact_all_user_queries(future_ts_us);
+
+  auto counters = search_analytics.get_search_counter_events();
+  uint64_t popular_type = 0;
+  uint64_t nohits_zzzz = 0;
+  for(const auto& entry : counters["popular_queries_products"].query_counts) {
+    if(entry.first.query == "type") {
+      popular_type = entry.second;
+    }
+  }
+  for(const auto& entry : counters["nohits_queries_products"].query_counts) {
+    if(entry.first.query == "zzzz") {
+      nohits_zzzz = entry.second;
+    }
+  }
+  // hit_only and the final query of miss_then_hit. hit_then_miss ended on a miss.
+  ASSERT_EQ(2, popular_type);
+  // miss_only and hit_then_miss. The miss inside miss_then_hit was typed past.
+  ASSERT_EQ(2, nohits_zzzz);
+  ASSERT_EQ(0, search_analytics.get_popular_prefix_queries_size());
+  ASSERT_EQ(0, search_analytics.get_nohits_prefix_queries_size());
+}
+
 TEST_F(AnalyticsManagerTest, NoHitsQueriesCompactionReleasesUserEntries) {
   nlohmann::json products_schema = R"({
       "name": "products",

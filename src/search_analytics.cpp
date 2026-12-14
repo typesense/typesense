@@ -169,6 +169,7 @@ Option<bool> SearchAnalytics::add_internal_event(const search_internal_event_t& 
     return Option<bool>(true);
   }
   const auto& rule_names = it->second;
+  bool queued = false;
   for(const auto& rule_name : rule_names) {
     const auto& rule = search_rules.find(rule_name)->second;
     if(rule.type == event_data.type && rule.capture_search_requests && event_data.q.size() <= MAX_QUERY_LENGTH) {
@@ -181,6 +182,7 @@ Option<bool> SearchAnalytics::add_internal_event(const search_internal_event_t& 
           event_data.filter_by,
           event_data.analytics_tag
         });
+        queued = true;
       } else if (rule.type == NO_HIT_QUERIES_TYPE && nohits_user_collection_prefix_queries[event_data.user_id][event_data.collection].size() < 100) {
         nohits_user_collection_prefix_queries[event_data.user_id][event_data.collection].push_back(search_event_t{
           rule.expand_query ? event_data.expanded_q : event_data.q,
@@ -190,9 +192,41 @@ Option<bool> SearchAnalytics::add_internal_event(const search_internal_event_t& 
           event_data.filter_by,
           event_data.analytics_tag
         });
+        queued = true;
       } else if (rule.type == LOG_TYPE && log_user_collection_prefix_queries[event_data.user_id][event_data.collection].size() < 100) {
         log_user_collection_prefix_queries[event_data.user_id][event_data.collection].push_back(search_event_t{
           rule.expand_query ? event_data.expanded_q : event_data.q,
+          "search",
+          now_ts_us,
+          event_data.user_id,
+          event_data.filter_by,
+          event_data.analytics_tag
+        });
+        queued = true;
+      }
+    }
+  }
+
+  // Hits and misses live in separate queues. A search that this type did not capture
+  // still has to be visible to the other counter, or a prefix continued across the
+  // hit/no-hit boundary is finalized as its own burst.
+  if(!queued && event_data.q.size() <= MAX_QUERY_LENGTH &&
+     (event_data.type == POPULAR_QUERIES_TYPE || event_data.type == NO_HIT_QUERIES_TYPE)) {
+    const char* other_type = event_data.type == POPULAR_QUERIES_TYPE ? NO_HIT_QUERIES_TYPE : POPULAR_QUERIES_TYPE;
+    bool other_rule = false;
+    for(const auto& rule_name : rule_names) {
+      if(search_rules.find(rule_name)->second.type == other_type) {
+        other_rule = true;
+        break;
+      }
+    }
+    if(other_rule) {
+      auto& seq = event_data.type == POPULAR_QUERIES_TYPE
+          ? popular_user_collection_prefix_queries[event_data.user_id][event_data.collection]
+          : nohits_user_collection_prefix_queries[event_data.user_id][event_data.collection];
+      if(seq.size() < 100) {
+        seq.push_back(search_event_t{
+          event_data.q,
           "search",
           now_ts_us,
           event_data.user_id,
@@ -442,19 +476,59 @@ search_rule_config_t SearchAnalytics::get_search_rule(const std::string& name) {
 void SearchAnalytics::compact_single_user_queries(uint64_t now_ts_us, const std::string& user_id, const std::string& type, std::unordered_map<std::string, std::vector<search_event_t>>& user_prefix_queries) {
   std::unique_lock lock(user_compaction_mutex);
 
+  const std::unordered_map<std::string, std::unordered_map<std::string, std::vector<search_event_t>>>* sibling_users = nullptr;
+  if(type == POPULAR_QUERIES_TYPE) {
+    sibling_users = &nohits_user_collection_prefix_queries;
+  } else if(type == NO_HIT_QUERIES_TYPE) {
+    sibling_users = &popular_user_collection_prefix_queries;
+  }
+  const std::unordered_map<std::string, std::vector<search_event_t>>* sibling_collections = nullptr;
+  if(sibling_users != nullptr) {
+    auto sibling_user = sibling_users->find(user_id);
+    if(sibling_user != sibling_users->end()) {
+      sibling_collections = &sibling_user->second;
+    }
+  }
+
   for(auto& query_events : user_prefix_queries) {
     const auto& collection = query_events.first;
     auto& prefix_queries = query_events.second;
-    int64_t last_consolidated_index = -1;
+    const std::vector<search_event_t>* sibling_events = nullptr;
+    if(sibling_collections != nullptr) {
+      auto sibling_collection = sibling_collections->find(collection);
+      if(sibling_collection != sibling_collections->end()) {
+        sibling_events = &sibling_collection->second;
+      }
+    }
     for(uint32_t i = 0; i < prefix_queries.size(); i++) {
-      uint64_t diff_micros = (i == prefix_queries.size() - 1) ? (now_ts_us - prefix_queries[i].timestamp) : 
-                              (prefix_queries[i + 1].timestamp - prefix_queries[i].timestamp);
-      if(diff_micros > QUERY_FINALIZATION_INTERVAL_MICROS || i == prefix_queries.size() - 1) {
+      bool has_next = false;
+      uint64_t next_ts = 0;
+      if(i + 1 < prefix_queries.size()) {
+        next_ts = prefix_queries[i + 1].timestamp;
+        has_next = true;
+      }
+      if(sibling_events != nullptr) {
+        for(const auto& sibling_event : *sibling_events) {
+          if(sibling_event.timestamp > prefix_queries[i].timestamp &&
+             (!has_next || sibling_event.timestamp < next_ts)) {
+            next_ts = sibling_event.timestamp;
+            has_next = true;
+          }
+        }
+      }
+      // The last search of the burst is always finalized, including when flush runs
+      // before the pause elapses. A later search in the other hit/no-hit queue is part
+      // of the same burst, so this event is a prefix and is not counted.
+      const bool end_of_burst = !has_next;
+      uint64_t diff_micros = end_of_burst ? (now_ts_us - prefix_queries[i].timestamp)
+                                          : (next_ts - prefix_queries[i].timestamp);
+      if(diff_micros > QUERY_FINALIZATION_INTERVAL_MICROS || end_of_burst) {
         auto rules_it = collection_rules_map.find(collection);
         // if a rule was removed after prefix events were queued, 
         // the per-user prefix maps can still contain that collection, but collection_rules_map may no longer have it. 
         if (rules_it == collection_rules_map.end()) {
-          prefix_queries.clear();
+          // Leave the queued searches in place. The other hit/no-hit queue is compacted
+          // afterwards and still needs their timestamps. compact_all clears every queue.
           break;
         }
         const auto& rules = rules_it->second;
@@ -470,12 +544,10 @@ void SearchAnalytics::compact_single_user_queries(uint64_t now_ts_us, const std:
             event_data["data"]["filter_by"] = prefix_queries[i].filter_str;
             event_data["data"]["analytics_tag"] = prefix_queries[i].tag_str;
             add_event(user_id, event_data);
-            last_consolidated_index = i;
           }
         }
       }
     }
-    prefix_queries.erase(prefix_queries.begin(), prefix_queries.begin() + last_consolidated_index + 1);
   }
 }
 
@@ -490,9 +562,10 @@ void SearchAnalytics::compact_all_user_queries(uint64_t now_ts_us) {
     compact_single_user_queries(now_ts_us, user_prefix_queries.first, LOG_TYPE, user_prefix_queries.second);
   }
 
-  // compaction always consolidates the last event of a queue, and a queue without a capturing rule can never
-  // be flushed, so every queue is drained here. Clearing releases the per-user entries, which would otherwise
-  // be retained until restart. If compaction ever keeps in-window events for a later pass, this must change.
+  // The last event of a burst is consolidated above. A burst spans the popular and no-hit
+  // queues, so a prefix continued in the other queue is not an end and is dropped here.
+  // Compaction does not keep an in-window tail for a later pass. Clearing also releases
+  // per-user entries that would otherwise be retained until restart.
   std::unique_lock lock(user_compaction_mutex);
   popular_user_collection_prefix_queries.clear();
   nohits_user_collection_prefix_queries.clear();
