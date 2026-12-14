@@ -335,11 +335,22 @@ bool isOperator(const std::string& expression) {
 Option<bool> toPostfix(std::queue<std::string>& tokens, std::queue<std::string>& postfix) {
     std::stack<std::string> operatorStack;
 
+    // The shunting-yard algorithm does not check the infix order: a misplaced operator would take an operand from
+    // outside its parentheses, and operands with no operator between them would never be joined into one expression.
+    // Operands and parenthesized groups must therefore alternate with operators.
+    bool expect_operand = true;
+    std::string previous;
+
     while (!tokens.empty()) {
         auto expression = tokens.front();
         tokens.pop();
 
         if (isOperator(expression)) {
+            if (expect_operand) {
+                return Option<bool>(400, "Could not parse the filter query: unbalanced `" + expression + "` operands.");
+            }
+            expect_operand = true;
+
             // We only have two operators &&, || having the same precedence and both being left associative.
             while (!operatorStack.empty() && operatorStack.top() != "(") {
                 postfix.push(operatorStack.top());
@@ -348,6 +359,9 @@ Option<bool> toPostfix(std::queue<std::string>& tokens, std::queue<std::string>&
 
             operatorStack.push(expression);
         } else if (expression == "(") {
+            if (!expect_operand) {
+                return Option<bool>(400, "Could not parse the filter query: missing `&&` or `||` between expressions.");
+            }
             operatorStack.push(expression);
         } else if (expression == ")") {
             while (!operatorStack.empty() && operatorStack.top() != "(") {
@@ -359,9 +373,22 @@ Option<bool> toPostfix(std::queue<std::string>& tokens, std::queue<std::string>&
                 return Option<bool>(400, "Could not parse the filter query: unbalanced parentheses.");
             }
             operatorStack.pop();
+
+            if (expect_operand) {
+                if (previous == "(") {
+                    return Option<bool>(400, "Could not parse the filter query: empty parentheses.");
+                }
+                return Option<bool>(400, "Could not parse the filter query: unbalanced `" + previous + "` operands.");
+            }
         } else {
+            if (!expect_operand) {
+                return Option<bool>(400, "Could not parse the filter query: missing `&&` or `||` between expressions.");
+            }
+            expect_operand = false;
             postfix.push(expression);
         }
+
+        previous = expression;
     }
 
     while (!operatorStack.empty()) {
@@ -370,6 +397,10 @@ Option<bool> toPostfix(std::queue<std::string>& tokens, std::queue<std::string>&
         }
         postfix.push(operatorStack.top());
         operatorStack.pop();
+    }
+
+    if (expect_operand && isOperator(previous)) {
+        return Option<bool>(400, "Could not parse the filter query: unbalanced `" + previous + "` operands.");
     }
 
     return Option<bool>(true);
