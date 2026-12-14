@@ -6609,6 +6609,54 @@ TEST_F(CollectionVectorTest, TestEmbedderCacheKeyIncludesDimensions) {
     ASSERT_NE(azure_key_512, azure_key_1024);
 }
 
+TEST_F(CollectionVectorTest, TestOpenAIEmbedderCustomUrlNormalization) {
+    // Default OpenAI URL with and without trailing slash
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("https://api.openai.com", "v1/embeddings"),
+        "https://api.openai.com/v1/embeddings"
+    );
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("https://api.openai.com/", "v1/embeddings"),
+        "https://api.openai.com/v1/embeddings"
+    );
+
+    // Ollama / OpenAI-compatible URL ending with /v1/ or /v1 (issue #3216)
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/", "v1/embeddings"),
+        "http://localhost:11434/v1/embeddings"
+    );
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1", "v1/embeddings"),
+        "http://localhost:11434/v1/embeddings"
+    );
+
+    // Full embeddings URL with and without trailing slash
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/embeddings", "v1/embeddings"),
+        "http://localhost:11434/v1/embeddings"
+    );
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("http://localhost:11434/v1/embeddings/", "v1/embeddings"),
+        "http://localhost:11434/v1/embeddings"
+    );
+
+    // Base custom URL without /v1, with and without trailing slash
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("http://localhost:8080", "v1/embeddings"),
+        "http://localhost:8080/v1/embeddings"
+    );
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("http://localhost:8080/", "v1/embeddings"),
+        "http://localhost:8080/v1/embeddings"
+    );
+
+    // Custom path and non-trailing /v1 in hostname/prefix
+    ASSERT_EQ(
+        OpenAIEmbedder::get_embedding_url_for_config("https://v1.proxy.example.com/api/", "/custom/embeddings"),
+        "https://v1.proxy.example.com/api/custom/embeddings"
+    );
+}
+
 TEST_F(CollectionVectorTest, DISABLED_TestImageEmbeddingMultilingual) {
         auto schema_json =
         R"({
