@@ -2118,3 +2118,45 @@ TEST_F(CollectionAllFieldsTest, BatchDetectsDynamicFieldsAddedByEarlierDocsOfThe
 
     assert_batch_matches_single_line_imports(collectionManager, schema, lines, {"0", "1", "2", "3", "4"});
 }
+
+TEST_F(CollectionAllFieldsTest, BatchUpdateSeesFieldAddedEarlierInTheSameBatch) {
+    // The first update adds `count` to the schema. The last update sets it to null, which removes the value
+    // only if that update sees `count` as a schema field.
+    nlohmann::json schema = R"({
+        "name": "coll1",
+        "fields": [{"name": ".*", "type": "auto"}]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok()) << op.error();
+    Collection* coll1 = op.get();
+
+    nlohmann::json document;
+    std::vector<std::string> json_lines = {
+        R"({"id": "0", "title": "first"})",
+        R"({"id": "1", "title": "second"})",
+    };
+    ASSERT_TRUE(coll1->add_many(json_lines, document)["success"].get<bool>());
+
+    json_lines = {
+        R"({"id": "0", "count": 5})",
+        R"({"id": "1", "count": 7})",
+        R"({"id": "0", "count": null})",
+    };
+    ASSERT_TRUE(coll1->add_many(json_lines, document, UPDATE)["success"].get<bool>());
+
+    auto doc0 = coll1->get("0");
+    ASSERT_TRUE(doc0.ok());
+    ASSERT_EQ(0, doc0.get().count("count")) << doc0.get().dump();
+    ASSERT_EQ("first", doc0.get()["title"].get<std::string>());
+
+    auto doc1 = coll1->get("1");
+    ASSERT_TRUE(doc1.ok());
+    ASSERT_EQ(7, doc1.get()["count"].get<int64_t>());
+
+    auto results = coll1->search("*", {}, "count:>0", {}, {}, {0}, 10, 1, FREQUENCY, {false}).get();
+    ASSERT_EQ(1, results["found"].get<size_t>());
+    ASSERT_EQ("1", results["hits"][0]["document"]["id"].get<std::string>());
+
+    collectionManager.drop_collection("coll1");
+}

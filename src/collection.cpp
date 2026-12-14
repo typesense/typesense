@@ -1138,8 +1138,6 @@ nlohmann::json Collection::add_many(std::vector<std::string>& json_lines, nlohma
                 field_copies_stale = false;
             }
 
-            const size_t object_reference_fields_count = object_reference_fields_copy.size();
-
             // if `fallback_field_type` or `dynamic_fields` is enabled, update schema first before indexing
             if(!fallback_field_type_copy.empty() || !dynamic_fields_copy.empty() || !nested_fields_copy.empty() ||
                 !reference_fields_copy.empty()) {
@@ -1156,9 +1154,8 @@ nlohmann::json Collection::add_many(std::vector<std::string>& json_lines, nlohma
                     record.index_failure(new_fields_op.code(), new_fields_op.error());
                 }
 
-                // `detect_new_fields` adds to `nested_fields_copy` only for fields it also returns in `new_fields`,
-                // and to `object_reference_fields_copy` for object reference helpers.
-                if(!new_fields.empty() || object_reference_fields_copy.size() != object_reference_fields_count) {
+                // New fields are added to the schema below, so later documents must see them.
+                if(!new_fields.empty()) {
                     field_copies_stale = true;
                 }
             }
