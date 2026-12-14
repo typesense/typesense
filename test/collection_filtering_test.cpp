@@ -2890,6 +2890,78 @@ TEST_F(CollectionFilteringTest, ComplexFilterQuery) {
     collectionManager.drop_collection("ComplexFilterQueryCollection");
 }
 
+TEST_F(CollectionFilteringTest, FilterOperandsAndOperatorsMustAlternate) {
+    nlohmann::json schema = R"({
+        "name": "products",
+        "fields": [
+            {"name": "category", "type": "string"},
+            {"name": "in_stock", "type": "bool"}
+        ]
+    })"_json;
+
+    auto coll = collectionManager.create_collection(schema).get();
+    for (const auto& product: {R"({"id": "0", "category": "shoes", "in_stock": true})",
+                               R"({"id": "1", "category": "shoes", "in_stock": false})",
+                               R"({"id": "2", "category": "jackets", "in_stock": true})",
+                               R"({"id": "3", "category": "socks", "in_stock": false})"}) {
+        ASSERT_TRUE(coll->add(product).ok());
+    }
+
+    const std::string missing_operator = "Could not parse the filter query: missing `&&` or `||` between expressions.";
+    const std::string unbalanced_and = "Could not parse the filter query: unbalanced `&&` operands.";
+    const std::string unbalanced_or = "Could not parse the filter query: unbalanced `||` operands.";
+    const std::string empty_parentheses = "Could not parse the filter query: empty parentheses.";
+
+    const std::vector<std::pair<std::string, std::string>> invalid_filters = {
+            // expressions that no operator joins
+            {"in_stock:true (category:=shoes)", missing_operator},
+            {"(in_stock:true) (category:=shoes)", missing_operator},
+            {"(in_stock:true) category:=shoes", missing_operator},
+            {"in_stock:true (|| category:=shoes)", missing_operator},
+            // operators that lack an operand on one side
+            {"&& (in_stock:true) (category:=shoes)", unbalanced_and},
+            {"in_stock:true && (|| category:=shoes)", unbalanced_or},
+            {"in_stock:true && || category:=shoes", unbalanced_or},
+            {"(in_stock:true &&) category:=shoes", unbalanced_and},
+            {"category:=shoes ||", unbalanced_or},
+            // parentheses without an expression
+            {"() category:=shoes", empty_parentheses},
+            {"category:=shoes && ()", empty_parentheses},
+    };
+
+    for (const auto& [filter_by, error]: invalid_filters) {
+        SCOPED_TRACE(filter_by);
+        auto search_op = coll->search("*", {}, filter_by, {}, {}, {0});
+        ASSERT_FALSE(search_op.ok());
+        ASSERT_EQ(400, search_op.code());
+        ASSERT_EQ(error, search_op.error());
+    }
+
+    const std::vector<std::pair<std::string, std::set<std::string>>> valid_filters = {
+            {"in_stock:true && (category:=shoes)", {"0"}},
+            {"(in_stock:true) && (category:=shoes)", {"0"}},
+            {"(category:=shoes) || category:=socks", {"0", "1", "3"}},
+            {"((category:=shoes))", {"0", "1"}},
+            {"(in_stock:true || category:=socks) && (category:=shoes || category:=socks)", {"0", "3"}},
+            {"category:=shoes && (in_stock:false || (category:=jackets))", {"1"}},
+    };
+
+    for (const auto& [filter_by, expected_ids]: valid_filters) {
+        SCOPED_TRACE(filter_by);
+        auto search_op = coll->search("*", {}, filter_by, {}, {}, {0});
+        ASSERT_TRUE(search_op.ok()) << search_op.error();
+
+        auto results = search_op.get();
+        std::set<std::string> ids;
+        for (const auto& hit: results["hits"]) {
+            ids.insert(hit["document"]["id"].get<std::string>());
+        }
+        ASSERT_EQ(expected_ids, ids);
+    }
+
+    collectionManager.drop_collection("products");
+}
+
 TEST_F(CollectionFilteringTest, PrefixSearchWithFilter) {
     std::ifstream infile(std::string(ROOT_DIR)+"test/documents.jsonl");
     std::vector<field> search_fields = {
