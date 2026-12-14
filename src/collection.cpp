@@ -912,6 +912,9 @@ nlohmann::json Collection::get_summary_json() const {
         field_json[fields::index] = coll_field.index;
         field_json[fields::sort] = coll_field.sort;
         field_json[fields::infix] = coll_field.infix;
+        if(coll_field.trigram) {
+            field_json[fields::trigram] = true;
+        }
         field_json[fields::locale] = coll_field.locale;
         field_json[fields::stem] = coll_field.stem;
         field_json[fields::store] = coll_field.store;

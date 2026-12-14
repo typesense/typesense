@@ -108,6 +108,8 @@ Option<bool> field::json_field_to_field(bool enable_nested_fields, nlohmann::jso
                                         std::vector<field>& the_fields,
                                         string& fallback_field_type, size_t& num_auto_detect_fields,
                                         const std::string& collection_name) {
+    // `trigram` implies `infix`: note whether `infix` was given explicitly before defaults are filled in
+    const bool infix_explicit = field_json.is_object() && field_json.count(fields::infix) != 0;
     add_default_json_values(field_json);
 
     if(!field_json.is_object() ||
@@ -156,6 +158,24 @@ Option<bool> field::json_field_to_field(bool enable_nested_fields, nlohmann::jso
     if(!field_json.at(fields::infix).is_boolean()) {
         return Option<bool>(400, std::string("The `infix` property of the field `") +
                                  field_json[fields::name].get<std::string>() + std::string("` should be a boolean."));
+    }
+
+    if(field_json.count(fields::trigram) != 0) {
+        if(!field_json.at(fields::trigram).is_boolean()) {
+            return Option<bool>(400, std::string("The `trigram` property of the field `") +
+                                     field_json[fields::name].get<std::string>() + std::string("` should be a boolean."));
+        }
+
+        if(field_json[fields::trigram].get<bool>()) {
+            if(infix_explicit && !field_json[fields::infix].get<bool>()) {
+                return Option<bool>(400, std::string("The `trigram` property of the field `") +
+                                         field_json[fields::name].get<std::string>() +
+                                         std::string("` requires `infix` to be enabled."));
+            }
+
+            // the trigram index accelerates infix search, so it implies infix
+            field_json[fields::infix] = true;
+        }
     }
 
     if(!field_json.at(fields::truncate_len).is_number_unsigned()) {
@@ -271,6 +291,7 @@ Option<bool> field::json_field_to_field(bool enable_nested_fields, nlohmann::jso
                              field_json["optional"], field_json[fields::index], field_json[fields::locale],
                              field_json[fields::sort], field_json[fields::infix]);
         fallback_field.track_missing_values = field_json[fields::track_missing_values];
+        fallback_field.trigram = field_json.value(fields::trigram, false);
 
         if(fallback_field.has_valid_type()) {
             fallback_field_type = fallback_field.type;
@@ -504,6 +525,7 @@ Option<bool> field::json_field_to_field(bool enable_nested_fields, nlohmann::jso
                   field_json[fields::symbols_to_index], field_json[fields::cascade_delete], field_json[fields::truncate_len],
                   field_json[fields::track_missing_values])
     );
+    the_fields.back().trigram = field_json.value(fields::trigram, false);
 
     if (!field_json[fields::reference].get<std::string>().empty()) {
         // Add a reference helper field in the schema. It stores the doc id of the document it references to reduce the
@@ -927,6 +949,9 @@ nlohmann::json field::field_to_json_field(const struct field& field) {
     field_val[fields::index] = field.index;
     field_val[fields::sort] = field.sort;
     field_val[fields::infix] = field.infix;
+    if(field.trigram) {
+        field_val[fields::trigram] = true;
+    }
 
     field_val[fields::locale] = field.locale;
 

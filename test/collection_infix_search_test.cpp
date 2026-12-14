@@ -665,3 +665,281 @@ TEST_F(CollectionInfixSearchTest, DeleteDocWithInfixIndex) {
 
     collectionManager.drop_collection("coll1");
 }
+namespace {
+    Option<nlohmann::json> infix_search(Collection* coll, const std::string& q, const std::string& query_by,
+                                        enable_t infix_mode, size_t max_extra_prefix = INT16_MAX,
+                                        size_t max_extra_suffix = INT16_MAX) {
+        return coll->search(q, {query_by}, "", {}, {}, {0}, 10, 1, FREQUENCY, {true}, 5,
+                            spp::sparse_hash_set<std::string>(),
+                            spp::sparse_hash_set<std::string>(), 10, "", 30, 4, "", 20, {}, {}, {}, 0,
+                            "<mark>", "</mark>", {}, 1000, true, false, true, "", false, 6000 * 1000, 4, 7, fallback,
+                            4, {infix_mode}, max_extra_prefix, max_extra_suffix);
+    }
+
+    std::vector<std::string> hit_ids(const nlohmann::json& results) {
+        std::vector<std::string> ids;
+        for(const auto& hit: results["hits"]) {
+            ids.push_back(hit["document"]["id"].get<std::string>());
+        }
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    }
+}
+
+TEST_F(CollectionInfixSearchTest, TrigramSchemaValidation) {
+    nlohmann::json schema = R"({
+        "name": "coll1",
+        "fields": [{"name": "mpn", "type": "string", "trigram": "yes"}]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_FALSE(op.ok());
+    ASSERT_EQ("The `trigram` property of the field `mpn` should be a boolean.", op.error());
+
+    schema = R"({
+        "name": "coll1",
+        "fields": [{"name": "mpn", "type": "string", "infix": false, "trigram": true}]
+    })"_json;
+
+    op = collectionManager.create_collection(schema);
+    ASSERT_FALSE(op.ok());
+    ASSERT_EQ("The `trigram` property of the field `mpn` requires `infix` to be enabled.", op.error());
+
+    // trigram implies infix
+    schema = R"({
+        "name": "coll1",
+        "fields": [
+            {"name": "mpn", "type": "string", "trigram": true},
+            {"name": "title", "type": "string"}
+        ]
+    })"_json;
+
+    op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok());
+    Collection* coll1 = op.get();
+
+    auto summary = coll1->get_summary_json();
+    ASSERT_EQ("mpn", summary["fields"][0]["name"]);
+    ASSERT_TRUE(summary["fields"][0]["infix"].get<bool>());
+    ASSERT_TRUE(summary["fields"][0]["trigram"].get<bool>());
+    // property is only emitted when enabled
+    ASSERT_EQ(0, summary["fields"][1].count("trigram"));
+
+    ASSERT_EQ(1, coll1->_get_index()->_get_trigram_index().size());
+    ASSERT_EQ(1, coll1->_get_index()->_get_trigram_index().count("mpn"));
+    ASSERT_EQ(1, coll1->_get_index()->_get_infix_index().count("mpn"));
+
+    collectionManager.drop_collection("coll1");
+}
+
+TEST_F(CollectionInfixSearchTest, TrigramResultsMatchInfixScan) {
+    nlohmann::json schema = R"({
+        "name": "plain",
+        "fields": [{"name": "mpn", "type": "string[]", "infix": true}]
+    })"_json;
+    auto create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* plain = create_op.get();
+
+    // create_collection() normalizes the request in place, so use a fresh request for the second collection
+    schema = R"({
+        "name": "trigram",
+        "fields": [{"name": "mpn", "type": "string[]", "trigram": true}]
+    })"_json;
+    create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* trigram = create_op.get();
+
+    std::vector<std::vector<std::string>> values = {
+        {"GH100037IN8900X", "SessionSuspendTimeout"},
+        {"X100037SG89007120X"},
+        {"157B2210", "6PK2100"},
+        {"HYDGHSGAH", "K2100"},
+        {"پودرخمیرپیراشکی"},
+        {"TH123Y", "GH3223YAA", "87623Y8"},
+    };
+
+    for(size_t i = 0; i < values.size(); i++) {
+        nlohmann::json doc;
+        doc["id"] = std::to_string(i);
+        doc["mpn"] = values[i];
+        ASSERT_TRUE(plain->add(doc.dump()).ok());
+        ASSERT_TRUE(trigram->add(doc.dump()).ok());
+    }
+
+    struct q_t { std::string q; size_t prefix; size_t suffix; };
+    std::vector<q_t> queries = {
+        {"100037", INT16_MAX, INT16_MAX}, {"100037", 1, INT16_MAX}, {"8900", INT16_MAX, 1},
+        {"b2210", INT16_MAX, INT16_MAX}, {"b22", INT16_MAX, INT16_MAX}, {"k2100", INT16_MAX, INT16_MAX},
+        {"suspendtimeout", INT16_MAX, INT16_MAX}, {"timeout", INT16_MAX, INT16_MAX},
+        {"23y", INT16_MAX, INT16_MAX}, {"پیراشکی", INT16_MAX, INT16_MAX}, {"nomatch", INT16_MAX, INT16_MAX},
+        // shorter than a trigram: served by the fallback scan
+        {"3y", INT16_MAX, INT16_MAX}, {"21", INT16_MAX, INT16_MAX},
+    };
+
+    for(const auto& q: queries) {
+        for(auto mode: {always, fallback}) {
+            auto plain_res = infix_search(plain, q.q, "mpn", mode, q.prefix, q.suffix);
+            auto trigram_res = infix_search(trigram, q.q, "mpn", mode, q.prefix, q.suffix);
+            ASSERT_TRUE(plain_res.ok());
+            ASSERT_TRUE(trigram_res.ok());
+            ASSERT_EQ(hit_ids(plain_res.get()), hit_ids(trigram_res.get())) << "query: " << q.q;
+            ASSERT_EQ(plain_res.get()["found"], trigram_res.get()["found"]) << "query: " << q.q;
+        }
+    }
+
+    // sanity check a few concrete expectations from issue #393
+    ASSERT_EQ(std::vector<std::string>{"2"}, hit_ids(infix_search(trigram, "B2210", "mpn", always).get()));
+    ASSERT_EQ(std::vector<std::string>{"2"}, hit_ids(infix_search(trigram, "B22", "mpn", always).get()));
+    ASSERT_EQ(std::vector<std::string>{"0"}, hit_ids(infix_search(trigram, "SuspendTimeout", "mpn", always).get()));
+
+    collectionManager.drop_collection("plain");
+    collectionManager.drop_collection("trigram");
+}
+
+TEST_F(CollectionInfixSearchTest, TrigramDeleteAndUpdate) {
+    nlohmann::json schema = R"({
+        "name": "coll1",
+        "fields": [{"name": "mpn", "type": "string", "trigram": true}]
+    })"_json;
+    auto create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* coll1 = create_op.get();
+    auto trigram_index = coll1->_get_index()->_get_trigram_index().at("mpn");
+
+    ASSERT_TRUE(coll1->add(R"({"id": "0", "mpn": "GH100037IN8900X"})").ok());
+    ASSERT_TRUE(coll1->add(R"({"id": "1", "mpn": "X100037SG89007120X"})").ok());
+    ASSERT_TRUE(coll1->add(R"({"id": "2", "mpn": "X100037SG89007120X"})").ok());
+    ASSERT_EQ(2, trigram_index->num_tokens());
+
+    ASSERT_EQ((std::vector<std::string>{"0", "1", "2"}), hit_ids(infix_search(coll1, "00037", "mpn", always).get()));
+
+    // token is still referenced by doc 2, so it must remain in the trigram index
+    ASSERT_TRUE(coll1->remove("1").ok());
+    ASSERT_EQ(2, trigram_index->num_tokens());
+    ASSERT_EQ((std::vector<std::string>{"0", "2"}), hit_ids(infix_search(coll1, "00037", "mpn", always).get()));
+
+    // update replaces the token
+    ASSERT_TRUE(coll1->add(R"({"id": "2", "mpn": "ZZ999QQ"})", UPDATE).ok());
+    ASSERT_EQ(2, trigram_index->num_tokens());
+    ASSERT_TRUE(trigram_index->contains("zz999qq"));
+    ASSERT_FALSE(trigram_index->contains("x100037sg89007120x"));
+    ASSERT_EQ((std::vector<std::string>{"0"}), hit_ids(infix_search(coll1, "00037", "mpn", always).get()));
+    ASSERT_EQ((std::vector<std::string>{"2"}), hit_ids(infix_search(coll1, "999q", "mpn", always).get()));
+
+    ASSERT_TRUE(coll1->remove("0").ok());
+    ASSERT_TRUE(coll1->remove("2").ok());
+    ASSERT_EQ(0, trigram_index->num_tokens());
+    ASSERT_EQ(0, trigram_index->num_trigrams());
+
+    collectionManager.drop_collection("coll1");
+}
+
+TEST_F(CollectionInfixSearchTest, TrigramPersistsAcrossRestart) {
+    nlohmann::json schema = R"({
+        "name": "coll1",
+        "fields": [{"name": "mpn", "type": "string", "trigram": true}, {"name": "title", "type": "string"}]
+    })"_json;
+    auto create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* coll1 = create_op.get();
+    ASSERT_TRUE(coll1->add(R"({"id": "0", "mpn": "157B2210", "title": "Valve"})").ok());
+
+    collectionManager.dispose();
+    delete store;
+
+    store = new Store(test_tmp_path("/collection_infix"));
+    collectionManager.init(store, 1.0, "auth_key", quit);
+    ASSERT_TRUE(collectionManager.load(8, 1000).ok());
+
+    coll1 = collectionManager.get_collection("coll1").get();
+    ASSERT_NE(nullptr, coll1);
+    ASSERT_TRUE(coll1->get_schema().at("mpn").trigram);
+    ASSERT_TRUE(coll1->get_schema().at("mpn").infix);
+    ASSERT_FALSE(coll1->get_schema().at("title").trigram);
+
+    ASSERT_EQ(1, coll1->_get_index()->_get_trigram_index().at("mpn")->num_tokens());
+    ASSERT_EQ(std::vector<std::string>{"0"}, hit_ids(infix_search(coll1, "b2210", "mpn", always).get()));
+
+    collectionManager.drop_collection("coll1");
+}
+
+TEST_F(CollectionInfixSearchTest, TrigramAlterSchema) {
+    nlohmann::json schema = R"({
+        "name": "coll1",
+        "fields": [{"name": "title", "type": "string"}]
+    })"_json;
+    auto create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* coll1 = create_op.get();
+    ASSERT_TRUE(coll1->add(R"({"id": "0", "title": "Valve", "mpn": "157B2210"})").ok());
+
+    auto alter_payload = R"({"fields": [{"name": "mpn", "type": "string", "trigram": true}]})"_json;
+    auto alter_op = coll1->alter(alter_payload);
+    ASSERT_TRUE(alter_op.ok()) << alter_op.error();
+
+    ASSERT_EQ(1, coll1->_get_index()->_get_trigram_index().count("mpn"));
+    ASSERT_EQ(std::vector<std::string>{"0"}, hit_ids(infix_search(coll1, "b2210", "mpn", always).get()));
+
+    alter_payload = R"({"fields": [{"name": "mpn", "drop": true}]})"_json;
+    alter_op = coll1->alter(alter_payload);
+    ASSERT_TRUE(alter_op.ok()) << alter_op.error();
+
+    ASSERT_EQ(0, coll1->_get_index()->_get_trigram_index().size());
+    ASSERT_EQ(0, coll1->_get_index()->_get_infix_index().size());
+
+    collectionManager.drop_collection("coll1");
+}
+
+TEST_F(CollectionInfixSearchTest, TrigramInfixFilterMatchesScan) {
+    // infix filtering (`filter_by: field:*abc*`) goes through the same leaf lookup as infix search, so it must also
+    // be served by the trigram index with results identical to the full token scan
+    nlohmann::json schema = R"({
+        "name": "plain",
+        "fields": [{"name": "mpn", "type": "string[]", "infix": true}]
+    })"_json;
+    auto create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* plain = create_op.get();
+
+    schema = R"({
+        "name": "trigram",
+        "fields": [{"name": "mpn", "type": "string[]", "trigram": true}]
+    })"_json;
+    create_op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(create_op.ok()) << create_op.error();
+    Collection* trigram = create_op.get();
+
+    std::vector<std::vector<std::string>> values = {
+        {"GH100037IN8900X", "SessionSuspendTimeout"},
+        {"X100037SG89007120X"},
+        {"157B2210", "6PK2100"},
+        {"HYDGHSGAH", "K2100"},
+        {"TH123Y", "GH3223YAA", "87623Y8"},
+    };
+
+    for(size_t i = 0; i < values.size(); i++) {
+        nlohmann::json doc;
+        doc["id"] = std::to_string(i);
+        doc["mpn"] = values[i];
+        ASSERT_TRUE(plain->add(doc.dump()).ok());
+        ASSERT_TRUE(trigram->add(doc.dump()).ok());
+    }
+
+    auto filter_ids = [](Collection* coll, const std::string& filter) {
+        auto res = coll->search("*", {}, filter, {}, {}, {0}, 10, 1, FREQUENCY, {false});
+        EXPECT_TRUE(res.ok()) << res.error();
+        return res.ok() ? hit_ids(res.get()) : std::vector<std::string>{"ERROR"};
+    };
+
+    for(const std::string& filter: {"mpn: *100037*", "mpn: *b22*", "mpn: *timeout*", "mpn: *23y*",
+                                    "mpn: [*k2100*, *8900*]", "mpn: *zzz*", "mpn: *3y*", "mpn: *21*"}) {
+        ASSERT_EQ(filter_ids(plain, filter), filter_ids(trigram, filter)) << "filter: " << filter;
+    }
+
+    ASSERT_EQ((std::vector<std::string>{"0", "1"}), filter_ids(trigram, "mpn: *100037*"));
+    ASSERT_EQ(std::vector<std::string>{"2"}, filter_ids(trigram, "mpn: *b22*"));
+
+    collectionManager.drop_collection("plain");
+    collectionManager.drop_collection("trigram");
+}
