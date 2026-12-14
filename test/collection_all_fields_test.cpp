@@ -1999,3 +1999,164 @@ TEST_F(CollectionAllFieldsTest, FieldNameEmpty) {
     ASSERT_FALSE(create_op.ok());
     ASSERT_EQ("Field name cannot be empty.", create_op.error());
 }
+
+// Imports `lines` into two collections created from `schema`: as one batch, and one line per batch.
+// A one-line batch reads the collection's fields fresh, so the two must agree on every line result,
+// the final schema and every stored document.
+static void assert_batch_matches_single_line_imports(CollectionManager& collectionManager, const nlohmann::json& schema,
+                                                     const std::vector<std::string>& lines,
+                                                     const std::vector<std::string>& ids) {
+    // create_collection adds keys to the request, so each collection gets its own copy
+    nlohmann::json batched_schema = schema;
+    batched_schema["name"] = "batched";
+    auto batched_op = collectionManager.create_collection(batched_schema);
+    ASSERT_TRUE(batched_op.ok()) << batched_op.error();
+    Collection* batched = batched_op.get();
+
+    nlohmann::json single_schema = schema;
+    single_schema["name"] = "single";
+    auto single_op = collectionManager.create_collection(single_schema);
+    ASSERT_TRUE(single_op.ok()) << single_op.error();
+    Collection* single = single_op.get();
+
+    std::vector<std::string> batched_results = lines;
+    nlohmann::json document;
+    batched->add_many(batched_results, document);
+
+    std::vector<std::string> single_results;
+    for(const auto& line: lines) {
+        std::vector<std::string> one_line = {line};
+        single->add_many(one_line, document);
+        single_results.push_back(one_line[0]);
+    }
+
+    for(size_t i = 0; i < lines.size(); i++) {
+        ASSERT_EQ(single_results[i], batched_results[i]) << "line " << i << ": " << lines[i];
+    }
+
+    ASSERT_EQ(single->get_summary_json()["fields"], batched->get_summary_json()["fields"]);
+    ASSERT_EQ(single->get_num_documents(), batched->get_num_documents());
+
+    for(const auto& id: ids) {
+        auto single_doc = single->get(id);
+        auto batched_doc = batched->get(id);
+        ASSERT_EQ(single_doc.ok(), batched_doc.ok()) << "id " << id;
+        if(single_doc.ok()) {
+            ASSERT_EQ(single_doc.get(), batched_doc.get()) << "id " << id;
+        }
+    }
+
+    collectionManager.drop_collection("batched");
+    collectionManager.drop_collection("single");
+}
+
+TEST_F(CollectionAllFieldsTest, BatchDetectsFieldsAddedByEarlierDocsOfTheSameBatch) {
+    // Every document after the first sees fields that earlier documents of the same batch added.
+    nlohmann::json schema = R"({
+        "enable_nested_fields": true,
+        "fields": [{"name": ".*", "type": "auto"}]
+    })"_json;
+
+    std::vector<std::string> lines = {
+        R"({"id": "0", "title": "first", "count": 1})",
+        // `count` exists now, so the string is coerced, and `rating` is a new field
+        R"({"id": "1", "title": "second", "count": "2", "rating": 4.5})",
+        // `count` cannot be coerced to the type the first document gave it
+        R"({"id": "2", "title": "third", "count": "many"})",
+        R"({"id": "3", "specs": {"color": "red", "size": 10}})",
+        // `specs.size` exists as int64 now
+        R"({"id": "4", "specs": {"color": "blue", "size": "large"}})",
+        // a new child of an object an earlier document added
+        R"({"id": "5", "specs": {"color": "green", "weight": 2.5}, "tags": ["a", "b"]})",
+        // a repeated id makes the batch index what it has so far, then continue
+        R"({"id": "1", "title": "second again"})",
+        R"({"id": "6", "items": [{"sku": "a", "qty": 1}, {"sku": "b", "qty": 2}]})",
+        R"({"id": "7", "items": [{"sku": "c", "qty": "3"}], "specs": {"weight": 1}})",
+    };
+
+    assert_batch_matches_single_line_imports(collectionManager, schema, lines,
+                                             {"0", "1", "2", "3", "4", "5", "6", "7"});
+
+    // the comparison above is only meaningful if the batch added fields part way through
+    schema["name"] = "check";
+    Collection* coll = collectionManager.create_collection(schema).get();
+    nlohmann::json document;
+    std::vector<std::string> batch = lines;
+    coll->add_many(batch, document);
+
+    std::set<std::string> field_names;
+    for(const auto& f: coll->get_fields()) {
+        field_names.insert(f.name);
+    }
+    for(const auto& name: {"count", "rating", "specs.color", "specs.size", "specs.weight", "tags",
+                           "items.sku", "items.qty"}) {
+        ASSERT_EQ(1, field_names.count(name)) << name;
+    }
+    ASSERT_EQ(2.5, coll->get("5").get()["specs"]["weight"].get<double>());
+    ASSERT_FALSE(coll->get("2").ok());
+    collectionManager.drop_collection("check");
+}
+
+TEST_F(CollectionAllFieldsTest, BatchDetectsDynamicFieldsAddedByEarlierDocsOfTheSameBatch) {
+    nlohmann::json schema = R"({
+        "enable_nested_fields": true,
+        "fields": [
+            {"name": "name", "type": "string"},
+            {"name": "price", "type": "object", "optional": true},
+            {"name": "price\\..*\\.amount", "type": "int64", "optional": true}
+        ]
+    })"_json;
+
+    std::vector<std::string> lines = {
+        R"({"id": "0", "name": "a", "price": {"USD": {"amount": 100}}})",
+        R"({"id": "1", "name": "b", "price": {"USD": {"amount": 200}, "CAD": {"amount": 300}}})",
+        // `price.EUR.amount` cannot be an int64
+        R"({"id": "2", "name": "c", "price": {"EUR": {"amount": "x"}}})",
+        R"({"id": "3", "name": "d", "price": {"EUR": {"amount": 5}}})",
+        R"({"id": "4", "name": "e"})",
+    };
+
+    assert_batch_matches_single_line_imports(collectionManager, schema, lines, {"0", "1", "2", "3", "4"});
+}
+
+TEST_F(CollectionAllFieldsTest, BatchUpdateSeesFieldAddedEarlierInTheSameBatch) {
+    // The first update adds `count` to the schema. The last update sets it to null, which removes the value
+    // only if that update sees `count` as a schema field.
+    nlohmann::json schema = R"({
+        "name": "coll1",
+        "fields": [{"name": ".*", "type": "auto"}]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok()) << op.error();
+    Collection* coll1 = op.get();
+
+    nlohmann::json document;
+    std::vector<std::string> json_lines = {
+        R"({"id": "0", "title": "first"})",
+        R"({"id": "1", "title": "second"})",
+    };
+    ASSERT_TRUE(coll1->add_many(json_lines, document)["success"].get<bool>());
+
+    json_lines = {
+        R"({"id": "0", "count": 5})",
+        R"({"id": "1", "count": 7})",
+        R"({"id": "0", "count": null})",
+    };
+    ASSERT_TRUE(coll1->add_many(json_lines, document, UPDATE)["success"].get<bool>());
+
+    auto doc0 = coll1->get("0");
+    ASSERT_TRUE(doc0.ok());
+    ASSERT_EQ(0, doc0.get().count("count")) << doc0.get().dump();
+    ASSERT_EQ("first", doc0.get()["title"].get<std::string>());
+
+    auto doc1 = coll1->get("1");
+    ASSERT_TRUE(doc1.ok());
+    ASSERT_EQ(7, doc1.get()["count"].get<int64_t>());
+
+    auto results = coll1->search("*", {}, "count:>0", {}, {}, {0}, 10, 1, FREQUENCY, {false}).get();
+    ASSERT_EQ(1, results["found"].get<size_t>());
+    ASSERT_EQ("1", results["hits"][0]["document"]["id"].get<std::string>());
+
+    collectionManager.drop_collection("coll1");
+}
