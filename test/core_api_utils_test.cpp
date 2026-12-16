@@ -4550,3 +4550,23 @@ TEST_F(CoreAPIUtilsTest, MaxQueryLengthTruncatesSingleMultiAndUnionWithCache) {
         config.set_max_query_len("4");
     }
 }
+
+TEST_F(CoreAPIUtilsTest, SchemaChangesWithoutCollections) {
+    ASSERT_TRUE(collectionManager.drop_collection("conversation_store").ok());
+
+    auto req = std::make_shared<http_req>();
+    auto res = std::make_shared<http_res>(nullptr);
+    get_schema_changes(req, res);
+
+    ASSERT_EQ(200, res->status_code);
+    ASSERT_EQ("[]", res->body);
+}
+
+TEST_F(CoreAPIUtilsTest, SchemaChangesWithCollections) {
+    auto req = std::make_shared<http_req>();
+    auto res = std::make_shared<http_res>(nullptr);
+    get_schema_changes(req, res);
+
+    ASSERT_EQ(200, res->status_code);
+    ASSERT_EQ("[]", res->body);
+}
