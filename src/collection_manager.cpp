@@ -4543,10 +4543,6 @@ Option<bool> CollectionManager::update_collection_metadata(const std::string& co
 Option<nlohmann::json> CollectionManager::get_collection_alter_status() const {
     nlohmann::json collection_alter_status = nlohmann::json::array();
 
-    if(collections.empty()) {
-        return Option<nlohmann::json>(400, "No collections are added.");
-    }
-
     std::unique_lock lock(mutex);
 
     for(const auto& kv : collections) {
