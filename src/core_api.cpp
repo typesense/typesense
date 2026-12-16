@@ -2656,6 +2656,7 @@ bool get_schema_changes(const std::shared_ptr<http_req>& req, const std::shared_
 
     if(!op.ok()) {
         res->set(op.code(), op.error());
+        return false;
     }
 
     res->set_200(op.get().dump());
