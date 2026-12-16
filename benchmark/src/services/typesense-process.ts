@@ -529,7 +529,7 @@ export class TypesenseProcessManager {
   private verifyDirectoriesExist(
     directories: StringTupleOfLength<typeof TypesenseProcessManager.nodeToPortMap>,
   ): ResultAsync<boolean, ErrorWithMessage> {
-    return ResultAsync.combine(directories.map((dir) => exists(dir))).map(() => true);
+    return ResultAsync.combine(directories.map((dir) => exists(dir))).map((results) => results.every(Boolean));
   }
 
   private writeToNodesFile(): ResultAsync<string, ErrorWithMessage> {
