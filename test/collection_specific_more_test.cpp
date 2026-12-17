@@ -4023,6 +4023,25 @@ TEST_F(CollectionSpecificMoreTest, StemmingNonCyrilic) {
     ASSERT_EQ(4, res["hits"].size());
 }
 
+TEST_F(CollectionSpecificMoreTest, BuiltInStemmingPhraseSearch) {
+    nlohmann::json schema = R"({
+        "name": "sessions",
+        "fields": [{"name": "description", "type": "string", "stem": true}]
+    })"_json;
+    auto created = collectionManager.create_collection(schema);
+    ASSERT_TRUE(created.ok());
+    auto coll = created.get();
+    ASSERT_TRUE(coll->add(R"({"id":"1","description":"User is logging in to the system"})").ok());
+    ASSERT_TRUE(coll->add(R"({"id":"2","description":"User is now logging events in the system"})").ok());
+
+    for(const auto& query : {R"("logging in")", R"("is logging")", R"("is logging in")"}) {
+        auto result = coll->search(query, {"description"}, "", {}, {}, {0}, 10, 1, FREQUENCY, {false}, 0);
+        ASSERT_TRUE(result.ok());
+        ASSERT_EQ(1, result.get()["hits"].size());
+        ASSERT_EQ("1", result.get()["hits"][0]["document"]["id"].get<std::string>());
+    }
+}
+
 TEST_F(CollectionSpecificMoreTest, StemmingPhraseSearch) {
     nlohmann::json schema = R"({
          "name": "titles",

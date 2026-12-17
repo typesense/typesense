@@ -21,6 +21,7 @@ class Stemmer {
     public:
         Stemmer(const char * language, const std::string& dictionary_name="");
         ~Stemmer();
+        bool uses_dictionary() const { return !dictionary_name.empty(); }
         std::string stem(const std::string & word);
 };
 

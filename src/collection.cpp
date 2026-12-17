@@ -5432,7 +5432,12 @@ void Collection::process_tokens(std::vector<std::string>& tokens, std::vector<st
             // unless query-only symbols still require tokenization with the field configuration.
             sub_tokens.push_back(token);
         } else {
-            Tokenizer(token, true, false, locale, custom_symbols, custom_separators).tokenize(sub_tokens);
+            // The non-ICU tokenizer defers stemming inside quotes. Stem the terms
+            // after removing phrase operators, preserving literal dictionary queries.
+            const bool stem_phrase = phrase_search_op_prior && stemmer && !stemmer->uses_dictionary() &&
+                                     (locale.empty() || locale == "en" || locale == "de_en");
+            Tokenizer(token, true, false, locale, custom_symbols, custom_separators,
+                      stem_phrase ? stemmer : nullptr).tokenize(sub_tokens);
         }
 
         for(auto& sub_token: sub_tokens) {
