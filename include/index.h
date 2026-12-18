@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 #include <mutex>
@@ -282,6 +283,8 @@ struct search_args {
 struct offsets_facet_hashes_t {
     // token to offsets
     std::unordered_map<std::string, std::vector<uint32_t>> offsets;
+    // Null means normal removal. An empty list means all old postings survive.
+    std::unique_ptr<std::vector<std::string>> tokens_to_remove;
 };
 
 struct index_record {
@@ -805,7 +808,8 @@ public:
     static void compute_token_offsets_facets(index_record& record,
                                              const tsl::htrie_map<char, field>& search_schema,
                                              const std::vector<char>& local_token_separators,
-                                             const std::vector<char>& local_symbols_to_index);
+                                             const std::vector<char>& local_symbols_to_index,
+                                             const std::string& default_sorting_field = "");
 
     static void tokenize_string_field(const nlohmann::json& document,
                                       const field& search_field, std::vector<std::string>& tokens,
@@ -866,10 +870,11 @@ public:
                 group_key_allowlist_t group_key_allowlist = nullptr) const;
 
     void remove_field(uint32_t seq_id, nlohmann::json& document, const std::string& field_name,
-                      const bool is_update);
+                      const bool is_update, const std::vector<std::string>* tokens_to_remove = nullptr);
 
     Option<uint32_t> remove(const uint32_t seq_id, nlohmann::json & document,
-                            const std::vector<field>& del_fields, const bool is_update);
+                            const std::vector<field>& del_fields, const bool is_update,
+                            const index_record* update = nullptr);
 
     static void validate_and_preprocess(Index *index, std::vector<index_record>& iter_batch,
                                           const size_t batch_start_index, const size_t batch_size,

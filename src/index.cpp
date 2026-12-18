@@ -300,7 +300,8 @@ float Index::int64_t_to_float(int64_t n) {
 void Index::compute_token_offsets_facets(index_record& record,
                                          const tsl::htrie_map<char, field>& search_schema,
                                          const std::vector<char>& local_token_separators,
-                                         const std::vector<char>& local_symbols_to_index) {
+                                         const std::vector<char>& local_symbols_to_index,
+                                         const std::string& default_sorting_field) {
 
     const auto& document = record.doc;
 
@@ -383,6 +384,29 @@ void Index::compute_token_offsets_facets(index_record& record,
         }
 
         if(!offset_facet_hashes.offsets.empty()) {
+            const auto old = record.del_doc.find(field_name);
+            if(record.is_update && record.operation == UPDATE && the_field.type == field_types::STRING_ARRAY &&
+               the_field.store && !the_field.nested && !the_field.infix && !the_field.stem &&
+               the_field.reference.empty() && default_sorting_field.empty() &&
+               old != record.del_doc.end() && old->is_array() &&
+               std::all_of(old->begin(), old->end(), [](const auto& item) { return item.is_string(); })) {
+                // One posting holds every occurrence in this document, including array indices
+                // and exact-match markers. Keep it only when the entire payload is unchanged.
+                decltype(offset_facet_hashes.offsets) old_offsets;
+                tokenize_string_array(*old, the_field, symbols_to_index,
+                                      token_separators, old_offsets);
+                auto removals = std::make_unique<std::vector<std::string>>();
+                for(const auto& entry: old_offsets) {
+                    auto it = offset_facet_hashes.offsets.find(entry.first);
+                    if(it != offset_facet_hashes.offsets.end() && it->second == entry.second) {
+                        offset_facet_hashes.offsets.erase(it);
+                    } else {
+                        removals->push_back(entry.first);
+                    }
+                }
+                offset_facet_hashes.tokens_to_remove = std::move(removals);
+            }
+            // Facet insertion still needs this field even if every posting survived.
             record.field_index.emplace(field_name, std::move(offset_facet_hashes));
         }
     }
@@ -606,7 +630,8 @@ void Index::validate_and_preprocess(Index *index,
                 }
             }
 
-            compute_token_offsets_facets(index_rec, search_schema, token_separators, symbols_to_index);
+            compute_token_offsets_facets(index_rec, search_schema, token_separators, symbols_to_index,
+                                         default_sorting_field);
 
             int64_t points = 0;
 
@@ -674,7 +699,7 @@ size_t Index::batch_memory_index(Index *index,
         }
 
         if(index_rec.is_update) {
-            index->remove(index_rec.seq_id, index_rec.del_doc, {}, index_rec.is_update);
+            index->remove(index_rec.seq_id, index_rec.del_doc, {}, index_rec.is_update, &index_rec);
         } else if(index_rec.indexed.ok()) {
             num_indexed++;
         }
@@ -7492,7 +7517,7 @@ void Index::remove_facet_token(const field& search_field, spp::sparse_hash_map<s
 }
 
 void Index::remove_field(uint32_t seq_id, nlohmann::json& document, const std::string& field_name,
-                         const bool is_update) {
+                         const bool is_update, const std::vector<std::string>* tokens_to_remove) {
     const auto& search_field_it = search_schema.find(field_name);
     if(search_field_it == search_schema.end()) {
         return;
@@ -7523,12 +7548,14 @@ void Index::remove_field(uint32_t seq_id, nlohmann::json& document, const std::s
     // Go through all the field names and find the keys+values so that they can be removed from in-memory index
     if(search_field.type == field_types::STRING_ARRAY || search_field.type == field_types::STRING) {
         std::vector<std::string> tokens;
-        const auto& field_symbols = search_field.symbols_to_index.empty() ? symbols_to_index : search_field.symbols_to_index;
-        const auto& field_separators = search_field.token_separators.empty() ? token_separators : search_field.token_separators;
-        tokenize_string_field(document, search_field, tokens, search_field.locale, field_symbols, field_separators);
+        if(tokens_to_remove == nullptr) {
+            const auto& field_symbols = search_field.symbols_to_index.empty() ? symbols_to_index : search_field.symbols_to_index;
+            const auto& field_separators = search_field.token_separators.empty() ? token_separators : search_field.token_separators;
+            tokenize_string_field(document, search_field, tokens, search_field.locale, field_symbols, field_separators);
+            tokens_to_remove = &tokens;
+        }
 
-        for(size_t i = 0; i < tokens.size(); i++) {
-            const auto& token = tokens[i];
+        for(const auto& token: *tokens_to_remove) {
             const unsigned char *key = (const unsigned char *) token.c_str();
             int key_len = (int) (token.length() + 1);
 
@@ -7699,7 +7726,7 @@ void Index::remove_field(uint32_t seq_id, nlohmann::json& document, const std::s
 }
 
 Option<uint32_t> Index::remove(const uint32_t seq_id, nlohmann::json & document,
-                               const std::vector<field>& del_fields, const bool is_update) {
+                               const std::vector<field>& del_fields, const bool is_update, const index_record* update) {
     std::unique_lock lock(mutex);
 
     // The exception during removal is mostly because of an edge case with auto schema detection:
@@ -7725,7 +7752,14 @@ Option<uint32_t> Index::remove(const uint32_t seq_id, nlohmann::json & document,
         for(auto it = document.begin(); it != document.end(); ++it) {
             const std::string& field_name = it.key();
             try {
-                remove_field(seq_id, document, field_name, is_update);
+                const std::vector<std::string>* tokens_to_remove = nullptr;
+                if(update != nullptr) {
+                    auto field_it = update->field_index.find(field_name);
+                    if(field_it != update->field_index.end()) {
+                        tokens_to_remove = field_it->second.tokens_to_remove.get();
+                    }
+                }
+                remove_field(seq_id, document, field_name, is_update, tokens_to_remove);
             } catch(const std::exception& e) {
                 LOG(WARNING) << "Error while removing field `" << field_name << "` from document, message: "
                              << e.what();
