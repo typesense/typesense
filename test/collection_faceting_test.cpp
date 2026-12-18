@@ -874,6 +874,40 @@ TEST_F(CollectionFacetingTest, FacetQueryOnStringWithColon) {
     collectionManager.drop_collection("coll1");
 }
 
+TEST_F(CollectionFacetingTest, ArrayUpdatesMatchFreshIndex) {
+    std::vector<field> fields = {field("tags", field_types::STRING_ARRAY, true, true)};
+    auto updated = collectionManager.create_collection("updated", 1, fields, "").get();
+    ASSERT_TRUE(updated->add(R"({"id":"0","tags":["red car","red hat"]})").ok());
+    ASSERT_TRUE(updated->add(R"({"id":"1","tags":["blue hat","red car"]})").ok());
+
+    std::vector<nlohmann::json> changes = {
+        {"red car", "red hat", "blue hat"}, {"red car", "blue hat"}, {"RED car", "blue hat"},
+        {"blue hat", "RED car"}, {"blue hat", "blue hat"}, {"blue hat"}, {"blue hat"},
+        nlohmann::json::array(), {"red car"}, nullptr
+    };
+    for(size_t i = 0; i < changes.size(); i++) {
+        SCOPED_TRACE(changes[i].dump());
+        nlohmann::json doc = {{"id", "0"}, {"tags", changes[i]}};
+        ASSERT_TRUE(updated->add(doc.dump(), UPDATE).ok());
+        if(changes[i].is_null()) {
+            doc.erase("tags");
+        }
+        auto fresh = collectionManager.create_collection("fresh" + std::to_string(i), 1, fields, "").get();
+        ASSERT_TRUE(fresh->add(doc.dump()).ok());
+        ASSERT_TRUE(fresh->add(R"({"id":"1","tags":["blue hat","red car"]})").ok());
+        for(const std::string query: {"*", "red", "hat", R"("red car")"}) {
+            auto search = [&](Collection* coll) {
+                return coll->search(query, {"tags"}, "", {"tags"}, sort_fields, {0}, 10, 1,
+                                    FREQUENCY, {false}).get();
+            };
+            auto expected = search(fresh);
+            auto actual = search(updated);
+            ASSERT_EQ(expected["hits"], actual["hits"]);
+            ASSERT_EQ(expected["facet_counts"], actual["facet_counts"]);
+        }
+    }
+}
+
 TEST_F(CollectionFacetingTest, FacetQueryOnStringArray) {
     Collection* coll1;
 

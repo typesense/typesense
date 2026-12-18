@@ -3,6 +3,35 @@
 #include <vector>
 #include <s2/s2loop.h>
 
+TEST(IndexTest, StringArrayUpdateKeepsUnchangedPostings) {
+    tsl::htrie_map<char, field> schema;
+    schema.emplace("tags", field("tags", field_types::STRING_ARRAY, true));
+    auto check = [&](std::vector<std::string> before, std::vector<std::string> after,
+                     const std::set<std::string>& expected) {
+        index_record record(0, 1, {{"tags", after}}, UPDATE, DIRTY_VALUES::REJECT);
+        record.is_update = true;
+        record.del_doc = {{"tags", before}};
+        Index::compute_token_offsets_facets(record, schema, {}, {});
+        const auto& offsets = record.field_index.at("tags").offsets;
+        std::set<std::string> actual;
+        for(const auto& entry: offsets) {
+            actual.insert(entry.first);
+        }
+        ASSERT_EQ(expected, actual);
+        ASSERT_EQ(after, record.doc.at("tags").get<std::vector<std::string>>());
+        ASSERT_EQ(before, record.del_doc.at("tags").get<std::vector<std::string>>());
+    };
+
+    check({"red", "blue"}, {"red", "blue", "green"}, {"green"});
+    check({"red", "blue"}, {"red"}, {});
+    check({"red", "blue"}, {"red", "green"}, {"green"});
+    check({"red", "red"}, {"red"}, {"red"});
+    check({"red", "blue"}, {"blue", "red"}, {"red", "blue"});
+    check({"red car", "red hat"}, {"red car", "blue hat"}, {"red", "blue"});
+    check({"red car"}, {"red car park"}, {"car", "park"});
+    check({"red"}, {"RED"}, {});
+}
+
 /*TEST(IndexTest, PointInPolygon180thMeridian) {
     // somewhere in far eastern russia
     GeoCoord verts[3] = {
