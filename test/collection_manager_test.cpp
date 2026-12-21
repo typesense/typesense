@@ -2258,6 +2258,41 @@ TEST_F(CollectionManagerTest, PopulateReferencedIns) {
     ASSERT_TRUE(referenced_ins["C"].at("B").referenced_field.optional);
 }
 
+TEST_F(CollectionManagerTest, PopulateReferencedInsForwardScanKeepsCollectionIndex) {
+    // B references C, which is only found by scanning ahead. That scan must not
+    // overwrite B's own entry in the collection index, or D's later reference
+    // to B.b_id is resolved against C's schema and comes back empty.
+    std::vector<std::string> collection_meta_jsons = {
+            R"({
+                "name": "B",
+                "fields": [
+                  {"name": "b_id", "type": "string"},
+                  {"name": "c_ref", "type": "string", "reference": "C.id"}
+                ]
+            })"_json.dump(),
+            R"({
+                "name": "C",
+                "fields": [
+                  {"name": "title", "type": "string"}
+                ]
+            })"_json.dump(),
+            R"({
+                "name": "D",
+                "fields": [
+                  {"name": "b_ref", "type": "string", "reference": "B.b_id"}
+                ]
+            })"_json.dump(),
+    };
+
+    std::map<std::string, std::map<std::string, reference_info_t>> referenced_ins;
+    CollectionManager::_populate_referenced_ins(collection_meta_jsons, referenced_ins);
+
+    ASSERT_EQ(1, referenced_ins["C"].count("B"));
+    ASSERT_EQ(1, referenced_ins["B"].count("D"));
+    ASSERT_EQ("b_id", referenced_ins["B"].at("D").referenced_field.name);
+    ASSERT_EQ("string", referenced_ins["B"].at("D").referenced_field.type);
+}
+
 TEST_F(CollectionManagerTest, CollectionPagination) {
     //remove all collections first
     auto collections = collectionManager.get_collections().get();

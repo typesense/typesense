@@ -553,7 +553,7 @@ void CollectionManager::_populate_referenced_ins(const std::vector<std::string>&
                     }
 
                     auto const& ref_collection_name = ref_obj["name"];
-                    collection_index[collection_name] = j;
+                    collection_index[ref_collection_name] = j;
                     if (ref_collection_name == ref_coll_name) {
                         ref_index = j;
                         break;
