@@ -1010,3 +1010,78 @@ TEST(GeoPolygonIndexTest, RemoveAndReAddPolygon) {
     index.removePolygon(99);
     ASSERT_EQ(std::vector<uint32_t>({1}), index.findContainingPolygonsRecords(20.25, 20.25));
 }
+
+TEST_F(GeoFilteringTest, OutOfRangeGeoPointRejected) {
+    std::vector<field> fields = {field("title", field_types::STRING, false),
+                                 field("loc", field_types::GEOPOINT, false),
+                                 field("locs", field_types::GEOPOINT_ARRAY, true),
+                                 field("points", field_types::INT32, false),};
+
+    Collection* coll1 = collectionManager.create_collection("coll1", 1, fields, "points").get();
+    ASSERT_NE(nullptr, coll1);
+
+    nlohmann::json doc;
+    doc["id"] = "0";
+    doc["title"] = "Boundary";
+    doc["loc"] = {90.0, 180.0};
+    doc["points"] = 0;
+    ASSERT_TRUE(coll1->add(doc.dump()).ok());
+
+    doc["id"] = "1";
+    doc["loc"] = {-90.0, -180.0};
+    ASSERT_TRUE(coll1->add(doc.dump()).ok());
+
+    const std::string range_error = "Field `loc` must be a valid geopoint: latitude must be between "
+                                    "-90 and 90 and longitude must be between -180 and 180.";
+
+    doc["id"] = "2";
+    doc["loc"] = {91.0, 0.0};
+    auto add_op = coll1->add(doc.dump());
+    ASSERT_FALSE(add_op.ok());
+    ASSERT_EQ(range_error, add_op.error());
+
+    doc["loc"] = {0.0, 181.0};
+    add_op = coll1->add(doc.dump());
+    ASSERT_FALSE(add_op.ok());
+    ASSERT_EQ(range_error, add_op.error());
+
+    doc["loc"] = {-90.1, 0.0};
+    add_op = coll1->add(doc.dump());
+    ASSERT_FALSE(add_op.ok());
+    ASSERT_EQ(range_error, add_op.error());
+
+    // coerced string coordinates are range-checked as well
+    doc["loc"] = {"91.0", "0.0"};
+    add_op = coll1->add(doc.dump(), CREATE, "", DIRTY_VALUES::COERCE_OR_REJECT);
+    ASSERT_FALSE(add_op.ok());
+    ASSERT_EQ(range_error, add_op.error());
+
+    // geopoint[] elements are range-checked
+    doc["loc"] = {48.85, 2.35};
+    doc["locs"] = {{48.85, 2.35}, {0.0, 181.0}};
+    add_op = coll1->add(doc.dump());
+    ASSERT_FALSE(add_op.ok());
+    ASSERT_EQ("Field `locs` must be a valid geopoint: latitude must be between "
+              "-90 and 90 and longitude must be between -180 and 180.", add_op.error());
+    doc.erase("locs");
+
+    // out-of-range filter centers are rejected in both filter formats
+    auto search_op = coll1->search("*", {}, "loc: (91, 0, 100 km)", {}, {}, {0}, 10, 1, FREQUENCY);
+    ASSERT_FALSE(search_op.ok());
+
+    search_op = coll1->search("*", {}, "loc: (0, 181, 100 km)", {}, {}, {0}, 10, 1, FREQUENCY);
+    ASSERT_FALSE(search_op.ok());
+
+    search_op = coll1->search("*", {}, "loc: ([91, 0], radius: 100 km)", {}, {}, {0}, 10, 1, FREQUENCY);
+    ASSERT_FALSE(search_op.ok());
+
+    search_op = coll1->search("*", {}, "loc: ([0, 181], radius: 100 km)", {}, {}, {0}, 10, 1, FREQUENCY);
+    ASSERT_FALSE(search_op.ok());
+
+    // a valid center still works
+    search_op = coll1->search("*", {}, "loc: ([90, 180], radius: 100 km)", {}, {}, {0}, 10, 1, FREQUENCY);
+    ASSERT_TRUE(search_op.ok());
+    ASSERT_EQ(1, search_op.get()["found"].get<size_t>());
+
+    collectionManager.drop_collection("coll1");
+}

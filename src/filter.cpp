@@ -75,6 +75,16 @@ Option<NUM_COMPARATOR> filter::extract_num_comparator(string &comp_and_value) {
     return Option<NUM_COMPARATOR>(num_comparator);
 }
 
+static bool is_valid_lat_lng(const std::string& lat, const std::string& lng) {
+    try {
+        const double lat_val = std::stod(lat);
+        const double lng_val = std::stod(lng);
+        return lat_val >= -90 && lat_val <= 90 && lng_val >= -180 && lng_val <= 180;
+    } catch(...) {
+        return false;
+    }
+}
+
 Option<bool> filter::parse_geopoint_filter_value(std::string& raw_value,
                                                  const std::string& format_err_msg,
                                                  std::string& processed_filter_val,
@@ -119,6 +129,17 @@ Option<bool> filter::parse_geopoint_filter_value(std::string& raw_value,
 
         if(filter_values[0] == "nan" || filter_values[0] == "NaN" ||
            filter_values[1] == "nan" || filter_values[1] == "NaN") {
+            return Option<bool>(400, format_err_msg);
+        }
+    }
+
+    // coordinates must be valid latitudes / longitudes, for both a
+    // point + radius center and polygon vertices
+    for(size_t i = 0; i + 1 < filter_values.size(); i += 2) {
+        if(!is_polygon && i > 0) {
+            break;
+        }
+        if(!is_valid_lat_lng(filter_values[i], filter_values[i+1])) {
             return Option<bool>(400, format_err_msg);
         }
     }
@@ -237,6 +258,12 @@ Option<bool> filter::parse_geopoint_filter_value(string& raw_value, const string
         bool is_polygon = geo_points.size() > 2;
         for (const auto& geo_point: geo_points) {
             if (geo_point == "nan" || geo_point == "NaN" || !StringUtils::is_float(geo_point)) {
+                return Option<bool>(400, format_err_msg);
+            }
+        }
+
+        for (size_t point_index = 0; point_index + 1 < geo_points.size(); point_index += 2) {
+            if (!is_valid_lat_lng(geo_points[point_index], geo_points[point_index+1])) {
                 return Option<bool>(400, format_err_msg);
             }
         }

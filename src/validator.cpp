@@ -1,6 +1,24 @@
 #include "validator.h"
 #include "field.h"
 
+static Option<uint32_t> validate_geopoint_range(const std::string& field_name,
+                                                const nlohmann::json& lat, const nlohmann::json& lng) {
+    if(!lat.is_number() || !lng.is_number()) {
+        // type validation / coercion / dropping is handled by the caller
+        return Option<uint32_t>(200);
+    }
+
+    const double lat_val = lat.get<double>();
+    const double lng_val = lng.get<double>();
+
+    if(!(lat_val >= -90 && lat_val <= 90) || !(lng_val >= -180 && lng_val <= 180)) {
+        return Option<>(400, "Field `" + field_name + "` must be a valid geopoint: latitude must be between "
+                             "-90 and 90 and longitude must be between -180 and 180.");
+    }
+
+    return Option<uint32_t>(200);
+}
+
 Option<uint32_t> validator_t::coerce_element(const field& a_field, nlohmann::json& document,
                                        nlohmann::json& doc_ele,
                                        const std::string& fallback_field_type,
@@ -61,6 +79,11 @@ Option<uint32_t> validator_t::coerce_element(const field& a_field, nlohmann::jso
                 return coerce_op;
             }
         }
+
+        auto range_op = validate_geopoint_range(field_name, doc_ele[0], doc_ele[1]);
+        if(!range_op.ok()) {
+            return range_op;
+        }
     } else if(a_field.is_array()) {
         if (doc_ele.is_null()) {
             doc_ele = nlohmann::json::array();
@@ -96,6 +119,13 @@ Option<uint32_t> validator_t::coerce_element(const field& a_field, nlohmann::jso
                                                                  it, true, array_ele_erased);
                     if(!coerce_op.ok()) {
                         return coerce_op;
+                    }
+                }
+
+                if(!array_ele_erased) {
+                    auto range_op = validate_geopoint_range(field_name, doc_ele[ai], doc_ele[ai+1]);
+                    if(!range_op.ok()) {
+                        return range_op;
                     }
                 }
 
@@ -157,6 +187,13 @@ Option<uint32_t> validator_t::coerce_element(const field& a_field, nlohmann::jso
                                                                  it, true, array_ele_erased);
                     if(!coerce_op.ok()) {
                         return coerce_op;
+                    }
+                }
+
+                if(!array_ele_erased) {
+                    auto range_op = validate_geopoint_range(field_name, item[0], item[1]);
+                    if(!range_op.ok()) {
+                        return range_op;
                     }
                 }
             }
