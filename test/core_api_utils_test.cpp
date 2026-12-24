@@ -3599,6 +3599,51 @@ TEST_F(CoreAPIUtilsTest, DocumentGetIncludeExcludeFields) {
     ASSERT_TRUE(resp.contains("title"));
     ASSERT_TRUE(resp.contains("rating"));
     ASSERT_FALSE(resp.contains("id"));
+
+    // malformed reference in include_fields should return an error without
+    // marking this non-streaming response as a streamed final chunk
+    req->params.erase("exclude_fields");
+    req->params["include_fields"] = "$foo(bar";
+    req->last_chunk_aggregate = false;
+    ASSERT_FALSE(get_fetch_document(req, res));
+    ASSERT_EQ(400, res->status_code);
+    ASSERT_FALSE(req->last_chunk_aggregate.load());
+}
+
+TEST_F(CoreAPIUtilsTest, DocumentGetIncludeExcludeNestedFields) {
+    auto schema_json = R"({
+        "name": "nested_docs",
+        "enable_nested_fields": true,
+        "fields": [
+            {"name": "title", "type": "string"},
+            {"name": "author.name", "type": "string"},
+            {"name": "author.bio", "type": "string", "optional": true}
+        ]
+    })"_json;
+    auto create_op = collectionManager.create_collection(schema_json);
+    ASSERT_TRUE(create_op.ok());
+    ASSERT_TRUE(create_op.get()->add(
+            R"({"id":"1","title":"T","author":{"name":"Alice","bio":"Writer"}})").ok());
+
+    auto req = std::make_shared<http_req>();
+    auto res = std::make_shared<http_res>(nullptr);
+    req->params["collection"] = "nested_docs";
+    req->params["id"] = "1";
+    req->params["include_fields"] = "title,author.name";
+
+    ASSERT_TRUE(get_fetch_document(req, res));
+    auto resp = nlohmann::json::parse(res->body);
+    ASSERT_EQ(2, resp.size());
+    ASSERT_EQ("T", resp["title"]);
+    ASSERT_EQ("Alice", resp["author"]["name"]);
+    ASSERT_FALSE(resp["author"].contains("bio"));
+
+    req->params.erase("include_fields");
+    req->params["exclude_fields"] = "author.bio";
+    ASSERT_TRUE(get_fetch_document(req, res));
+    resp = nlohmann::json::parse(res->body);
+    ASSERT_EQ("Alice", resp["author"]["name"]);
+    ASSERT_FALSE(resp["author"].contains("bio"));
 }
 
 TEST_F(CoreAPIUtilsTest, DocumentGetIncludeExcludeReferenceFields) {
