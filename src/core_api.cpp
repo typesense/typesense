@@ -1468,9 +1468,7 @@ Option<bool> populate_include_exclude(const std::shared_ptr<http_req>& req, std:
     includes.insert(include_fields_vec.begin(), include_fields_vec.end());
     excludes.insert(exclude_fields_vec.begin(), exclude_fields_vec.end());
 
-    collection->populate_include_exclude_fields_lk(includes, excludes, include_fields, exclude_fields);
-
-    return Option<bool>(true);
+    return collection->populate_include_exclude_fields_lk(includes, excludes, include_fields, exclude_fields);
 }
 
 bool get_export_documents(const std::shared_ptr<http_req>& req, const std::shared_ptr<http_res>& res) {
@@ -2002,15 +2000,18 @@ bool get_fetch_document(const std::shared_ptr<http_req>& req, const std::shared_
     auto initialize_op = populate_include_exclude(req, collection, "", include_fields, exclude_fields,
                                                   ref_include_exclude_fields_vec);
     if (!initialize_op.ok()) {
+        // This is a non-streaming endpoint: the HTTP layer sends the response
+        // after the handler returns, so do not stream it from here as well.
         res->set(initialize_op.code(), initialize_op.error());
-        req->last_chunk_aggregate = true;
-        res->final = true;
-        stream_response(req, res);
         return false;
     }
 
     nlohmann::json doc = doc_option.get();
-    auto const seq_id_op = collection->doc_id_to_seq_id(doc.at("id"));
+    auto const seq_id_op = collection->doc_id_to_seq_id(doc_id);
+    if (!seq_id_op.ok()) {
+        res->set(seq_id_op.code(), seq_id_op.error());
+        return false;
+    }
 
     std::map<std::string, reference_filter_result_t> references = {};
     const auto prune_op = Collection::prune_doc(doc, include_fields, exclude_fields, "", 0, references,
