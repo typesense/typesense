@@ -7936,3 +7936,140 @@ TEST_F(CollectionCurationTest, ReplaceQueryRuleMatchedOnlyInFilterPassRemovesTri
     std::sort(ids.begin(), ids.end());
     ASSERT_EQ(std::vector<std::string>({"1", "2"}), ids);
 }
+
+TEST_F(CollectionCurationTest, ExactRuleWithStemDisabledDoesNotApplyFilterByToStemVariant) {
+    auto& ov_manager = CurationIndexManager::get_instance();
+
+    nlohmann::json schema = R"({
+          "name": "products_exact_stem_disabled_filter",
+          "fields": [
+              {"name": "title", "type": "string", "stem": true},
+              {"name": "brand", "type": "string"}
+          ]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok());
+    Collection* coll1 = op.get();
+    coll1->set_curation_sets({"index"});
+
+    ASSERT_TRUE(coll1->add(R"({"id":"1","title":"Sofas","brand":"Acme"})").ok());
+    ASSERT_TRUE(coll1->add(R"({"id":"2","title":"Sofas","brand":"Other"})").ok());
+
+    nlohmann::json curation_json = R"OVR(
+        {
+          "id": "exact-sofa",
+          "rule": {
+              "query": "sofa",
+              "match": "exact",
+              "stem": false
+          },
+          "remove_matched_tokens": false,
+          "filter_by": "brand:=Acme"
+        }
+    )OVR"_json;
+
+    curation_t ov;
+    auto parse_op = curation_t::parse(curation_json, "exact-sofa", ov);
+    ASSERT_TRUE(parse_op.ok());
+    ov_manager.upsert_curation_item("index", curation_json);
+
+    // "sofas" is not an exact match for the rule, even though the stemmed
+    // search field reduces both to the same token.
+    auto res_op = coll1->search("sofas", {"title"}, "", {}, {}, {0});
+    ASSERT_TRUE(res_op.ok());
+    auto results = res_op.get();
+    ASSERT_EQ(2, results["found"].get<size_t>());
+
+    std::vector<std::string> ids;
+    for(const auto& hit : results["hits"]) {
+        ids.push_back(hit["document"]["id"].get<std::string>());
+    }
+    std::sort(ids.begin(), ids.end());
+    ASSERT_EQ(std::vector<std::string>({"1", "2"}), ids);
+
+    // The query the rule names still triggers the filter.
+    results.clear();
+    res_op = coll1->search("sofa", {"title"}, "", {}, {}, {0});
+    ASSERT_TRUE(res_op.ok());
+    results = res_op.get();
+    ASSERT_EQ(1, results["found"].get<size_t>());
+    ASSERT_EQ("1", results["hits"][0]["document"]["id"].get<std::string>());
+}
+
+TEST_F(CollectionCurationTest, ExactRuleDoesNotApplyFilterByWhenStopwordRemovedFromQuery) {
+    auto& ov_manager = CurationIndexManager::get_instance();
+    auto& stopwordsManager = StopwordsManager::get_instance();
+    stopwordsManager.init(store);
+
+    nlohmann::json schema = R"({
+          "name": "products_exact_stopword_filter",
+          "fields": [
+              {"name": "title", "type": "string"},
+              {"name": "brand", "type": "string"}
+          ]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok());
+    Collection* coll1 = op.get();
+    coll1->set_curation_sets({"index"});
+
+    ASSERT_TRUE(coll1->add(R"({"id":"1","title":"The Who poster","brand":"Acme"})").ok());
+    ASSERT_TRUE(coll1->add(R"({"id":"2","title":"The Who poster","brand":"Other"})").ok());
+
+    auto sw = R"({"stopwords": ["the"], "locale": "en"})"_json;
+    ASSERT_TRUE(stopwordsManager.upsert_stopword("exact_sw_set", sw).ok());
+
+    nlohmann::json curation_json = R"OVR(
+        {
+          "id": "exact-who",
+          "rule": {
+              "query": "who",
+              "match": "exact"
+          },
+          "remove_matched_tokens": false,
+          "filter_by": "brand:=Acme"
+        }
+    )OVR"_json;
+
+    curation_t ov;
+    auto parse_op = curation_t::parse(curation_json, "exact-who", ov);
+    ASSERT_TRUE(parse_op.ok());
+    ov_manager.upsert_curation_item("index", curation_json);
+
+    auto search_with_stopwords = [&](const std::string& query) {
+        return coll1->search(query, {"title"}, "",
+                             {}, {}, {0}, 10, 1, FREQUENCY,
+                             {true}, Index::DROP_TOKENS_THRESHOLD,
+                             spp::sparse_hash_set<std::string>(),
+                             spp::sparse_hash_set<std::string>(), 10, "", 30, 4, "", 20, {}, {}, {}, 0,
+                             "<mark>", "</mark>", {}, 1000, true, false, true, "", false, 10000,
+                             4, 7, fallback, 4, {off}, 100, 100, 2, 2, false, "", true, 0, max_score, 100, 0, 0,
+                             0, "exhaustive", 30000, 2, "exact_sw_set", {}, {}, "right_to_left",
+                             true, true, false, "", "", "");
+    };
+
+    // Removing the stopword must not turn "the who" into the exact rule query.
+    auto res_op = search_with_stopwords("the who");
+    ASSERT_TRUE(res_op.ok());
+    auto results = res_op.get();
+    ASSERT_EQ(2, results["found"].get<size_t>());
+
+    std::vector<std::string> ids;
+    for(const auto& hit : results["hits"]) {
+        ids.push_back(hit["document"]["id"].get<std::string>());
+    }
+    std::sort(ids.begin(), ids.end());
+    ASSERT_EQ(std::vector<std::string>({"1", "2"}), ids);
+
+    // The query the rule names still triggers the filter.
+    results.clear();
+    res_op = search_with_stopwords("who");
+    ASSERT_TRUE(res_op.ok());
+    results = res_op.get();
+    ASSERT_EQ(1, results["found"].get<size_t>());
+    ASSERT_EQ("1", results["hits"][0]["document"]["id"].get<std::string>());
+
+    stopwordsManager.delete_stopword("exact_sw_set");
+}

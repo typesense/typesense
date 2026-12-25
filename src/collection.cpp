@@ -1631,7 +1631,8 @@ bool Collection::does_curation_match(const curation_t& curation, std::string& qu
         curation_metadata = curation.metadata;
     }
 
-    if(!curation.rule.dynamic_query && !curation.rule.dynamic_filter && !curation.filter_by.empty()) {
+    if(!curation.rule.dynamic_query && !curation.rule.dynamic_filter &&
+       (!curation.filter_by.empty() || !curation.sort_by.empty())) {
         matched_filter_curations.insert(&curation);
     }
 
