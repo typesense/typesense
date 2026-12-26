@@ -3499,6 +3499,76 @@ TEST_F(CollectionCurationTest, StaticSorting) {
     collectionManager.drop_collection("coll1");
 }
 
+TEST_F(CollectionCurationTest, StaticSortingPreservedByLaterCurationWithoutSortBy) {
+    Collection *coll1;
+    auto& ov_manager = CurationIndexManager::get_instance();
+
+    std::vector<field> fields = {field("name", field_types::STRING, false),
+                                 field("price", field_types::FLOAT, true),
+                                 field("points", field_types::INT32, false)};
+
+    coll1 = collectionManager.get_collection("coll1").get();
+    if(coll1 == nullptr) {
+        coll1 = collectionManager.create_collection("coll1", 1, fields, "points").get();
+        coll1->set_curation_sets({"index"});
+    }
+
+    nlohmann::json doc1;
+    doc1["id"] = "0";
+    doc1["name"] = "Amazing Shoes";
+    doc1["price"] = 399.99;
+    doc1["points"] = 3;
+
+    nlohmann::json doc2;
+    doc2["id"] = "1";
+    doc2["name"] = "Track Shoes";
+    doc2["price"] = 49.99;
+    doc2["points"] = 5;
+
+    ASSERT_TRUE(coll1->add(doc1.dump()).ok());
+    ASSERT_TRUE(coll1->add(doc2.dump()).ok());
+
+    std::vector<sort_by> sort_fields = { sort_by("_text_match", "DESC"), sort_by("points", "DESC") };
+
+    // curations are processed in id order, so the metadata rule below runs after the sort rule
+    nlohmann::json sort_curation_json = {
+            {"id",   "a-static-sort"},
+            {
+             "rule", {
+                             {"query", "shoes"},
+                             {"match", curation_t::MATCH_EXACT}
+                     }
+            },
+            {"sort_by", "price:desc"},
+            {"stop_processing", false}
+    };
+    ov_manager.upsert_curation_item("index", sort_curation_json);
+
+    nlohmann::json metadata_curation_json = {
+            {"id",   "b-metadata"},
+            {
+             "rule", {
+                             {"query", "shoes"},
+                             {"match", curation_t::MATCH_EXACT}
+                     }
+            },
+            {"metadata", {{"banner", "sale"}}},
+            {"stop_processing", false}
+    };
+    ov_manager.upsert_curation_item("index", metadata_curation_json);
+
+    auto results = coll1->search("shoes", {"name"}, "",
+                                 {}, sort_fields, {2}, 10, 1, FREQUENCY, {true}, 0).get();
+
+    // the later rule has no sort_by, so the earlier rule's price sort must still apply
+    ASSERT_EQ(2, results["hits"].size());
+    ASSERT_EQ("0", results["hits"][0]["document"]["id"].get<std::string>());
+    ASSERT_EQ("1", results["hits"][1]["document"]["id"].get<std::string>());
+    ASSERT_EQ("sale", results["metadata"]["banner"].get<std::string>());
+
+    collectionManager.drop_collection("coll1");
+}
+
 TEST_F(CollectionCurationTest, DynamicSorting) {
     Collection *coll1;
     auto& ov_manager = CurationIndexManager::get_instance();

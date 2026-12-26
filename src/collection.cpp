@@ -1625,7 +1625,9 @@ bool Collection::does_curation_match(const curation_t& curation, std::string& qu
     }
 
     filter_curated_hits = curation.filter_curated_hits;
-    curated_sort_by = curation.sort_by;
+    if(!curation.sort_by.empty()) {
+        curated_sort_by = curation.sort_by;
+    }
 
     if(curation_metadata.empty()) {
         curation_metadata = curation.metadata;
