@@ -856,9 +856,17 @@ int HttpServer::process_request(const std::shared_ptr<http_req>& request, const 
     thread_pool->enqueue([rpath, message_dispatcher, request, response]() {
         // call the API handler
         //LOG(INFO) << "Wait for response " << response.get() << ", action: " << rpath->_get_action();
-        (rpath->handler)(request, response);
+        bool async_res = rpath->async_res;
+        try {
+            (rpath->handler)(request, response);
+        } catch(const std::exception& e) {
+            LOG(ERROR) << "Exception while calling handler " << rpath->_get_action() << ": " << e.what();
+            response->set_400("Bad request.");
+            response->final = true;
+            async_res = false;
+        }
 
-        if(!rpath->async_res) {
+        if(!async_res) {
             // lifecycle of non async res will be owned by stream responder
             auto req_res = new async_req_res_t(request, response, true);
             message_dispatcher->send_message(HttpServer::STREAM_RESPONSE_MESSAGE, req_res);

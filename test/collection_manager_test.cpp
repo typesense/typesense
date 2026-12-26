@@ -6,6 +6,7 @@
 #include "analytics_manager.h"
 #include "embedder_manager.h"
 #include "string_utils.h"
+#include "core_api.h"
 #include "collection.h"
 #include "synonym_index.h"
 #include "synonym_index_manager.h"
@@ -1443,6 +1444,27 @@ TEST_F(CollectionManagerTest, Symlinking) {
     ASSERT_EQ(404, collection_option.code());
 
     ASSERT_EQ(0, cmanager.get_symlinks().size());
+
+    // non-UTF-8 alias name (e.g. Latin-1 %E9 -> 0xE9) must be rejected without persisting to store
+    std::string invalid_utf8_alias = "caf\xE9";
+    Option<bool> invalid_inserted = cmanager.upsert_symlink(invalid_utf8_alias, "collection_2018");
+    ASSERT_FALSE(invalid_inserted.ok());
+    ASSERT_EQ(400, invalid_inserted.code());
+    ASSERT_EQ(0, cmanager.get_symlinks().size());
+    ASSERT_FALSE(cmanager.resolve_symlink(invalid_utf8_alias).ok());
+
+    auto req = std::make_shared<http_req>();
+    auto res = std::make_shared<http_res>(nullptr);
+    req->params["alias"] = invalid_utf8_alias;
+    req->body = R"({"collection_name":"collection_2018"})";
+    ASSERT_FALSE(put_upsert_alias(req, res));
+    ASSERT_EQ(400, res->status_code);
+    ASSERT_EQ(0, cmanager.get_symlinks().size());
+
+    auto list_req = std::make_shared<http_req>();
+    auto list_res = std::make_shared<http_res>(nullptr);
+    ASSERT_TRUE(get_aliases(list_req, list_res));
+    ASSERT_EQ(200, list_res->status_code);
 
     // symlink name cannot be the same as an existing collection
     Option<bool> inserted = cmanager.upsert_symlink("collection1", "collection_2018");
