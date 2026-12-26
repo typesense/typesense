@@ -342,6 +342,20 @@ char* StringUtils::get_ip_str(const struct sockaddr* sa, char* s, size_t maxlen)
     return s;
 }
 
+bool StringUtils::is_valid_utf8(const std::string& text) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(text.data());
+    const int32_t length = static_cast<int32_t>(text.size());
+    int32_t offset = 0;
+    while (offset < length) {
+        UChar32 c = 0;
+        U8_NEXT(bytes, offset, length, c);
+        if (c < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void StringUtils::truncate_utf8(std::string& text, uint64_t max_chars) {
     if(max_chars == 0 || text.size() <= max_chars) {
         return;

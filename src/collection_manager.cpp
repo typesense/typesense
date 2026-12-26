@@ -1335,6 +1335,13 @@ Option<std::string> CollectionManager::resolve_symlink(const std::string & symli
 }
 
 Option<bool> CollectionManager::upsert_symlink(const std::string & symlink_name, const std::string & collection_name) {
+    if (symlink_name.empty() || !StringUtils::is_valid_utf8(symlink_name)) {
+        return Option<bool>(400, "Alias name must be a non-empty valid UTF-8 string.");
+    }
+    if (collection_name.empty() || !StringUtils::is_valid_utf8(collection_name)) {
+        return Option<bool>(400, "Collection name must be a non-empty valid UTF-8 string.");
+    }
+
     std::unique_lock lock(mutex);
     if(collections.count(symlink_name) != 0) {
         return Option<bool>(500, "Name `" + symlink_name + "` conflicts with an existing collection name.");

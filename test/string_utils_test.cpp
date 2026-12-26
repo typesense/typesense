@@ -584,6 +584,15 @@ TEST(StringUtilsTest, TruncateUtf8KeepsCodePointPrefix) {
     }
 }
 
+TEST(StringUtilsTest, IsValidUtf8AcceptsValidAndRejectsMalformedBytes) {
+    EXPECT_TRUE(StringUtils::is_valid_utf8(""));
+    EXPECT_TRUE(StringUtils::is_valid_utf8("aliases_123"));
+    EXPECT_TRUE(StringUtils::is_valid_utf8("caf\xC3\xA9"));
+    EXPECT_FALSE(StringUtils::is_valid_utf8("caf\xE9"));
+    EXPECT_FALSE(StringUtils::is_valid_utf8("\xFF"));
+    EXPECT_FALSE(StringUtils::is_valid_utf8("\xE2\x82"));
+}
+
 TEST(StringUtilsTest, TruncateUtf8SafelyTraversesMalformedBytes) {
     const std::vector<std::string> inputs = {
         std::string("\x80" "ab", 3), std::string("\xFF" "ab", 3),

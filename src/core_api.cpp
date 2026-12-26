@@ -2275,7 +2275,7 @@ bool get_aliases(const std::shared_ptr<http_req>& req, const std::shared_ptr<htt
         res_json["aliases"].push_back(symlink);
     }
 
-    res->set_200(res_json.dump());
+    res->set_200(res_json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     return true;
 }
 
@@ -2293,7 +2293,7 @@ bool get_alias(const std::shared_ptr<http_req>& req, const std::shared_ptr<http_
     res_json["name"] = alias;
     res_json["collection_name"] = collection_name_op.get();
 
-    res->set_200(res_json.dump());
+    res->set_200(res_json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     return true;
 }
 
@@ -2311,16 +2311,21 @@ bool put_upsert_alias(const std::shared_ptr<http_req>& req, const std::shared_pt
     CollectionManager & collectionManager = CollectionManager::get_instance();
     const std::string & alias = req->params["alias"];
 
-    const char* COLLECTION_NAME = "collection_name";
-
-    if(req_json.count(COLLECTION_NAME) == 0) {
-        res->set_400(std::string("Parameter `") + COLLECTION_NAME + "` is required.");
+    if(alias.empty() || !StringUtils::is_valid_utf8(alias)) {
+        res->set_400("Alias name must be a non-empty valid UTF-8 string.");
         return false;
     }
 
-    Option<bool> success_op = collectionManager.upsert_symlink(alias, req_json[COLLECTION_NAME]);
+    const char* COLLECTION_NAME = "collection_name";
+
+    if(req_json.count(COLLECTION_NAME) == 0 || !req_json[COLLECTION_NAME].is_string()) {
+        res->set_400(std::string("Parameter `") + COLLECTION_NAME + "` must be a valid string.");
+        return false;
+    }
+
+    Option<bool> success_op = collectionManager.upsert_symlink(alias, req_json[COLLECTION_NAME].get<std::string>());
     if(!success_op.ok()) {
-        res->set_500(success_op.error());
+        res->set(success_op.code(), success_op.error());
         return false;
     }
 
@@ -2349,7 +2354,7 @@ bool del_alias(const std::shared_ptr<http_req>& req, const std::shared_ptr<http_
     nlohmann::json res_json;
     res_json["name"] = alias;
     res_json["collection_name"] = collection_name_op.get();
-    res->set_200(res_json.dump());
+    res->set_200(res_json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     return true;
 }
 
