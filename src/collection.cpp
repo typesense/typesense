@@ -1703,6 +1703,24 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
             return StringUtils::join(tokens, " ");
         };
 
+        // The rule's stored normalized_query is computed at parse time without
+        // this collection's symbols_to_index / token_separators, while the
+        // search query above is tokenized with them. Re-normalize the rule
+        // query with the same settings so e.g. an exact "non-stick" rule can
+        // match a "non-stick" search in a collection with "-" as a token
+        // separator (or in symbols_to_index).
+        auto normalize_rule_query = [&] (const curation_t& curation) -> std::string {
+            auto stemmer = curation.rule.stem ?
+                StemmerManager::get_instance().get_stemmer(curation.rule.locale,
+                                                           curation.rule.stemming_dictionary) : nullptr;
+            auto normalized = normalize_curation_rule_query(curation.rule.query, curation.rule.locale,
+                                                            symbols_to_index, token_separators, stemmer);
+            if(normalized.find('{') != std::string::npos) {
+                normalized = StringUtils::trim_curly_spaces(normalized);
+            }
+            return normalized;
+        };
+
         if(!curation_set_curations.empty()) {
           auto compute_base_query = [&]() -> std::string {
               return actual_query == "*" ? "*" : tokenize_query();
@@ -1724,7 +1742,7 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
                           }
 
                           bool match_found = does_curation_match(*ov, query, excluded_set, actual_query,
-                                                                ov->rule.normalized_query,
+                                                                normalize_rule_query(*ov),
                                                                 filter_query, already_segmented, true, false,
                                                                 pinned_hits, hidden_hits, included_ids,
                                                                 excluded_ids, filter_sort_curations, matched_filter_curations, filter_curated_hits,
@@ -1754,7 +1772,7 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
                       }
 
                       bool match_found = does_curation_match(*ov, query, excluded_set, actual_query,
-                                                             ov->rule.normalized_query,
+                                                             normalize_rule_query(*ov),
                                                             filter_query, already_segmented, true, false,
                                                             pinned_hits, hidden_hits, included_ids,
                                                             excluded_ids, filter_sort_curations, matched_filter_curations, filter_curated_hits,
@@ -1793,7 +1811,7 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
                       query = tokenize_query(true, ov->rule.locale, ov->rule.stemming_dictionary);
                   }
 
-                  bool match_found = does_curation_match(*ov, query, excluded_set, actual_query, ov->rule.normalized_query, filter_query,
+                  bool match_found = does_curation_match(*ov, query, excluded_set, actual_query, normalize_rule_query(*ov), filter_query,
                                                         already_segmented, false, wildcard_tag,
                                                         pinned_hits, hidden_hits, included_ids,
                                                         excluded_ids, filter_sort_curations, matched_filter_curations, filter_curated_hits,
