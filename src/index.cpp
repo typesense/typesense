@@ -2965,6 +2965,19 @@ void Index::process_filter_sort_curations(const std::vector<const curation_t*>& 
     size_t i = 0;
     for (auto& curation : filter_sort_curations) {
         if (!curation->rule.dynamic_query && !curation->rule.dynamic_filter) {
+            if (curation->rule.match == curation_t::MATCH_EXACT &&
+                matched_filter_curations.count(curation) == 0) {
+                // An exact rule is decided against the query as typed (with the
+                // rule's own stemming, if enabled) in does_curation_match().
+                // The tokens here have already been stemmed by the search field
+                // and had stopwords removed, so re-matching an exact rule
+                // against them would let e.g. "sofas" trigger a "sofa" rule
+                // with stem disabled, or "the who" trigger a "who" rule when
+                // "the" is a stopword.
+                i++;
+                continue;
+            }
+
             // Simple static filtering: add to filter_by and rewrite query if needed.
             // Check the original query and then the synonym variants until a rule matches.
             const bool replaced_query = !curation->replace_query.empty() && matched_filter_curations.count(curation) != 0;
