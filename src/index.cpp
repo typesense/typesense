@@ -3062,14 +3062,21 @@ void Index::process_filter_sort_curations(const std::vector<const curation_t*>& 
             std::string filter_by_clause = curation->filter_by;
 
             std::set<std::string> absorbed_tokens;
-            sort_by_clause = curation->sort_by;
+            // Resolve into a local copy: assigning to sort_by_clause here (and
+            // clearing it on no match below) would wipe out a sort set by an
+            // earlier matching curation when this placeholder rule does not
+            // match the query.
+            std::string dynamic_sort_by_clause = curation->sort_by;
             bool resolved_curation = resolve_curation(rule_parts, exact_rule_match, processed_tokens,
                                                       token_order, absorbed_tokens, filter_by_clause,
-                                                      sort_by_clause,
+                                                      dynamic_sort_by_clause,
                                                       enable_typos_for_numerical_tokens,
                                                       enable_typos_for_alpha_numerical_tokens);
 
             if (resolved_curation) {
+                if(!dynamic_sort_by_clause.empty()) {
+                    sort_by_clause = dynamic_sort_by_clause;
+                }
                 if(curation_metadata.empty()) {
                     curation_metadata = curation->metadata;
                 }
@@ -3104,9 +3111,6 @@ void Index::process_filter_sort_curations(const std::vector<const curation_t*>& 
                 }
 
                 match_found = true;
-            } else {
-                //reset the curated sort if curation is not matched
-                sort_by_clause.clear();
             }
         }
         i++;
