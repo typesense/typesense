@@ -8073,3 +8073,46 @@ TEST_F(CollectionCurationTest, ExactRuleDoesNotApplyFilterByWhenStopwordRemovedF
 
     stopwordsManager.delete_stopword("exact_sw_set");
 }
+
+TEST_F(CollectionCurationTest, ExactRuleWithHyphenMatchesWhenCollectionSplitsOnHyphen) {
+    auto& ov_manager = CurationIndexManager::get_instance();
+
+    nlohmann::json schema = R"({
+          "name": "pans_exact_hyphen_separator",
+          "token_separators": ["-"],
+          "fields": [
+              {"name": "name", "type": "string"},
+              {"name": "price", "type": "int32"}
+          ]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok());
+    Collection* coll1 = op.get();
+    coll1->set_curation_sets({"index"});
+
+    ASSERT_TRUE(coll1->add(R"({"id":"1","name":"non-stick pan","price":10})").ok());
+    ASSERT_TRUE(coll1->add(R"({"id":"2","name":"non-stick pot","price":20})").ok());
+
+    nlohmann::json curation_json = R"OVR(
+        {
+          "id": "exact-non-stick",
+          "rule": {
+              "query": "non-stick",
+              "match": "exact"
+          },
+          "filter_by": "price:<15"
+        }
+    )OVR"_json;
+    ov_manager.upsert_curation_item("index", curation_json);
+
+    // The collection splits on "-", so both the search query and the rule
+    // query tokenize to "non stick" and the exact rule must apply its filter.
+    auto res_op = coll1->search("non-stick", {"name"}, "", {}, {}, {0});
+    ASSERT_TRUE(res_op.ok());
+    auto results = res_op.get();
+    ASSERT_EQ(1, results["found"].get<size_t>());
+    ASSERT_EQ("1", results["hits"][0]["document"]["id"].get<std::string>());
+
+    collectionManager.drop_collection("pans_exact_hyphen_separator");
+}
