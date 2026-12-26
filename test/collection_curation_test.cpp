@@ -3569,6 +3569,67 @@ TEST_F(CollectionCurationTest, StaticSortingPreservedByLaterCurationWithoutSortB
     collectionManager.drop_collection("coll1");
 }
 
+TEST_F(CollectionCurationTest, StaticSortingPreservedByLaterNonMatchingPlaceholderCuration) {
+    auto& ov_manager = CurationIndexManager::get_instance();
+
+    nlohmann::json schema = R"({
+          "name": "sofas_placeholder_sort",
+          "fields": [
+              {"name": "name", "type": "string"},
+              {"name": "brand", "type": "string", "facet": true},
+              {"name": "price", "type": "int32", "sort": true}
+          ]
+    })"_json;
+
+    auto op = collectionManager.create_collection(schema);
+    ASSERT_TRUE(op.ok());
+    Collection* coll1 = op.get();
+    coll1->set_curation_sets({"index"});
+
+    ASSERT_TRUE(coll1->add(R"({"id":"1","name":"sofa","brand":"acme","price":10})").ok());
+    ASSERT_TRUE(coll1->add(R"({"id":"2","name":"sofa","brand":"zeta","price":20})").ok());
+
+    // curations are processed in id order, so the placeholder rule below runs after the sort rule
+    nlohmann::json sort_curation_json = {
+            {"id",   "a-sort"},
+            {
+             "rule", {
+                             {"query", "sofa"},
+                             {"match", curation_t::MATCH_EXACT}
+                     }
+            },
+            {"sort_by", "price:desc"},
+            {"stop_processing", false}
+    };
+    ov_manager.upsert_curation_item("index", sort_curation_json);
+
+    nlohmann::json placeholder_curation_json = {
+            {"id",   "b-brand"},
+            {
+             "rule", {
+                             {"query", "{brand} sofa"},
+                             {"match", curation_t::MATCH_CONTAINS}
+                     }
+            },
+            {"filter_by", "brand:={brand}"},
+            {"stop_processing", false}
+    };
+    ov_manager.upsert_curation_item("index", placeholder_curation_json);
+
+    std::vector<sort_by> sort_fields = { sort_by("price", "ASC") };
+
+    auto results = coll1->search("sofa", {"name"}, "",
+                                 {}, sort_fields, {0}, 10, 1, FREQUENCY, {true}, 0).get();
+
+    // the placeholder rule does not match "sofa", so it must not clear the
+    // earlier rule's price:desc sort (the user's price:asc would give 1, 2)
+    ASSERT_EQ(2, results["hits"].size());
+    ASSERT_EQ("2", results["hits"][0]["document"]["id"].get<std::string>());
+    ASSERT_EQ("1", results["hits"][1]["document"]["id"].get<std::string>());
+
+    collectionManager.drop_collection("sofas_placeholder_sort");
+}
+
 TEST_F(CollectionCurationTest, DynamicSorting) {
     Collection *coll1;
     auto& ov_manager = CurationIndexManager::get_instance();
