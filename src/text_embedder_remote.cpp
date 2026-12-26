@@ -778,10 +778,16 @@ Option<bool> GCPEmbedder::is_model_valid(const nlohmann::json& model_config, siz
     return Option<bool>(true);
 }
 
+std::string GCPEmbedder::get_query_cache_key(const std::string& text) const {
+    // The shared query cache needs the request parameters, not the embedder's credentials.
+    return nlohmann::json::array({"gcp", project_id, region, model_name, query_task,
+                                  has_custom_dims ? num_dims : 0, text}).dump();
+}
+
 embedding_res_t GCPEmbedder::embed_query(const std::string& text, const size_t remote_embedder_timeout_ms, const size_t remote_embedding_num_tries) {
     std::shared_lock<std::shared_mutex> lock(mutex);
 
-    std::string cache_key = text + model_name;
+    const auto cache_key = get_query_cache_key(text);
     {
         std::shared_lock<std::shared_mutex> cache_read_lock(RemoteEmbedder::cache_mutex);
         auto key_it = RemoteEmbedder::cache.find(cache_key);
@@ -1019,21 +1025,21 @@ Option<std::string> GCPEmbedder::generate_access_token(const std::string& refres
 std::string GCPEmbedder::get_model_key(const nlohmann::json& model_config, size_t num_dims) {
     const std::string name = model_config["model_name"].get<std::string>();
     const std::string project = model_config["project_id"].get<std::string>();
-    std::string key;
+    nlohmann::json identity;
     if(model_config.count("service_account") > 0 && model_config["service_account"].is_object()) {
         const auto& sa = model_config["service_account"];
         const std::string email = sa.count("client_email") && sa["client_email"].is_string() ? sa["client_email"].get<std::string>() : std::string("unknown");
-        key = name + ":" + project + ":sa:" + email;
+        identity = nlohmann::json::array({"sa", email});
     } else {
-        key = name + ":" + project + ":" + model_config["client_secret"].get<std::string>();
+        identity = nlohmann::json::array({"oauth", model_config["client_secret"].get<std::string>()});
     }
-    // embedders are shared by key, so fields on different regions need different keys
+    // The shared embedder stores both tasks. An omitted task uses the TextEmbedder
+    // default, whereas an explicit empty string omits task_type from the request.
     const bool has_region = model_config.count("region") > 0 && model_config["region"].is_string();
-    key += ":" + (has_region ? model_config["region"].get<std::string>() : GCP_DEFAULT_REGION);
-    if(num_dims > 0) {
-        key += ":" + std::to_string(num_dims);
-    }
-    return key;
+    const auto region = has_region ? model_config["region"].get<std::string>() : GCP_DEFAULT_REGION;
+    return nlohmann::json::array({name, project, identity, region,
+                                  model_config.value("query_task", "RETRIEVAL_QUERY"),
+                                  model_config.value("document_task", "RETRIEVAL_DOCUMENT"), num_dims}).dump();
 }
 
 
