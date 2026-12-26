@@ -1702,6 +1702,23 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
             return StringUtils::join(tokens, " ");
         };
 
+        // A curation set can be shared by collections with different tokenization
+        // settings, so normalize the rule query with this collection's
+        // symbols_to_index/token_separators (as process_filter_sort_curations
+        // already does) instead of the defaults used when the rule was parsed.
+        auto normalized_rule_query = [&](const curation_t& curation) -> std::string {
+            auto stemmer = curation.rule.stem
+                ? StemmerManager::get_instance().get_stemmer(curation.rule.locale, curation.rule.stemming_dictionary)
+                : nullptr;
+            auto normalized = normalize_curation_rule_query(curation.rule.query,
+                                                            curation.rule.stem ? curation.rule.locale : "",
+                                                            symbols_to_index, token_separators, stemmer);
+            if(normalized.find('{') != std::string::npos) {
+                normalized = StringUtils::trim_curly_spaces(normalized);
+            }
+            return normalized;
+        };
+
         if(!curation_set_curations.empty()) {
           auto compute_base_query = [&]() -> std::string {
               return actual_query == "*" ? "*" : tokenize_query();
@@ -1723,7 +1740,7 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
                           }
 
                           bool match_found = does_curation_match(*ov, query, excluded_set, actual_query,
-                                                                ov->rule.normalized_query,
+                                                                normalized_rule_query(*ov),
                                                                 filter_query, already_segmented, true, false,
                                                                 pinned_hits, hidden_hits, included_ids,
                                                                 excluded_ids, filter_sort_curations, matched_filter_curations, filter_curated_hits,
@@ -1753,7 +1770,7 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
                       }
 
                       bool match_found = does_curation_match(*ov, query, excluded_set, actual_query,
-                                                             ov->rule.normalized_query,
+                                                             normalized_rule_query(*ov),
                                                             filter_query, already_segmented, true, false,
                                                             pinned_hits, hidden_hits, included_ids,
                                                             excluded_ids, filter_sort_curations, matched_filter_curations, filter_curated_hits,
@@ -1792,7 +1809,7 @@ Option<bool> Collection::curate_results(string& actual_query, const string& filt
                       query = tokenize_query(true, ov->rule.locale, ov->rule.stemming_dictionary);
                   }
 
-                  bool match_found = does_curation_match(*ov, query, excluded_set, actual_query, ov->rule.normalized_query, filter_query,
+                  bool match_found = does_curation_match(*ov, query, excluded_set, actual_query, normalized_rule_query(*ov), filter_query,
                                                         already_segmented, false, wildcard_tag,
                                                         pinned_hits, hidden_hits, included_ids,
                                                         excluded_ids, filter_sort_curations, matched_filter_curations, filter_curated_hits,
