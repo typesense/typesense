@@ -215,6 +215,7 @@ class GCPEmbedder : public RemoteEmbedder {
                     const std::string& document_task = "RETRIEVAL_DOCUMENT", const std::string& query_task = "RETRIEVAL_QUERY", const std::string& region = "us-central1");
         GCPEmbedder(const std::string& project_id, const std::string& model_name, const nlohmann::json& service_account,
                     const bool has_custom_dims, const size_t num_dims, const std::string& document_task, const std::string& query_task, const std::string& region);
+        std::string get_query_cache_key(const std::string& text) const;
         static Option<bool> is_model_valid(const nlohmann::json& model_config, size_t& num_dims, const bool has_custom_dims);
         embedding_res_t embed_query(const std::string& text, const size_t remote_embedder_timeout_ms = 5000, const size_t remote_embedding_num_tries = 2) override;
         std::vector<embedding_res_t> embed_documents(const std::vector<std::string>& inputs, const size_t remote_embedding_batch_size = 200,

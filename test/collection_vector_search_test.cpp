@@ -3007,10 +3007,6 @@ TEST_F(CollectionVectorTest, TestGCPServiceAccountValidationSkippable) {
     auto sa_private_key = std::string(std::getenv("GCP_SA_PRIVATE_KEY"));
     auto region = std::getenv("GCP_REGION") ? std::string(std::getenv("GCP_REGION")) : std::string("us-central1");
 
-    auto embedder_map = EmbedderManager::get_instance()._get_text_embedders();
-
-    ASSERT_EQ(embedder_map.find("gcp/text-embedding-004:" + project_id + ":sa:" + sa_client_email), embedder_map.end());
-
     nlohmann::json model_config = nlohmann::json::object();
     model_config["model_name"] = "gcp/text-embedding-004";
     model_config["project_id"] = project_id;
@@ -3020,12 +3016,11 @@ TEST_F(CollectionVectorTest, TestGCPServiceAccountValidationSkippable) {
         {"private_key", sa_private_key}
     });
 
+    auto& manager = EmbedderManager::get_instance();
     size_t num_dim = 0;
-    auto op = EmbedderManager::get_instance().validate_and_init_remote_model(model_config, num_dim);
-    ASSERT_TRUE(op.ok());
-
-    embedder_map = EmbedderManager::get_instance()._get_text_embedders();
-    ASSERT_NE(embedder_map.find("gcp/text-embedding-004:" + project_id + ":sa:" + sa_client_email), embedder_map.end());
+    ASSERT_FALSE(manager.get_text_embedder(model_config, num_dim).ok());
+    ASSERT_TRUE(manager.validate_and_init_remote_model(model_config, num_dim).ok());
+    ASSERT_TRUE(manager.get_text_embedder(model_config, num_dim).ok());
 }
 
 TEST_F(CollectionVectorTest, TestGCPOAuthValidationSkippable) {
@@ -3045,10 +3040,6 @@ TEST_F(CollectionVectorTest, TestGCPOAuthValidationSkippable) {
     auto client_secret = std::string(std::getenv("GCP_CLIENT_SECRET"));
     auto region = std::getenv("GCP_REGION") ? std::string(std::getenv("GCP_REGION")) : std::string("us-central1");
 
-    auto embedder_map = EmbedderManager::get_instance()._get_text_embedders();
-
-    ASSERT_EQ(embedder_map.find("gcp/text-embedding-004:" + project_id + ":" + client_secret), embedder_map.end());
-
     nlohmann::json model_config = nlohmann::json::object();
     model_config["model_name"] = "gcp/text-embedding-004";
     model_config["project_id"] = project_id;
@@ -3058,12 +3049,11 @@ TEST_F(CollectionVectorTest, TestGCPOAuthValidationSkippable) {
     model_config["client_id"] = client_id;
     model_config["client_secret"] = client_secret;
 
+    auto& manager = EmbedderManager::get_instance();
     size_t num_dim = 0;
-    auto op = EmbedderManager::get_instance().validate_and_init_remote_model(model_config, num_dim);
-    ASSERT_TRUE(op.ok());
-
-    embedder_map = EmbedderManager::get_instance()._get_text_embedders();
-    ASSERT_NE(embedder_map.find("gcp/text-embedding-004:" + project_id + ":" + client_secret), embedder_map.end());
+    ASSERT_FALSE(manager.get_text_embedder(model_config, num_dim).ok());
+    ASSERT_TRUE(manager.validate_and_init_remote_model(model_config, num_dim).ok());
+    ASSERT_TRUE(manager.get_text_embedder(model_config, num_dim).ok());
 }
 
 
