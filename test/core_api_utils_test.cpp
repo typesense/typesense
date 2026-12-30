@@ -3608,6 +3608,15 @@ TEST_F(CoreAPIUtilsTest, DocumentGetIncludeExcludeFields) {
     ASSERT_FALSE(get_fetch_document(req, res));
     ASSERT_EQ(400, res->status_code);
     ASSERT_FALSE(req->last_chunk_aggregate.load());
+
+    // same malformed reference under exclude_fields, which shares the
+    // populate_include_exclude error propagation path
+    req->params.erase("include_fields");
+    req->params["exclude_fields"] = "$foo(bar";
+    req->last_chunk_aggregate = false;
+    ASSERT_FALSE(get_fetch_document(req, res));
+    ASSERT_EQ(400, res->status_code);
+    ASSERT_FALSE(req->last_chunk_aggregate.load());
 }
 
 TEST_F(CoreAPIUtilsTest, DocumentGetIncludeExcludeNestedFields) {
