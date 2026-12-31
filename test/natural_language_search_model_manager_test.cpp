@@ -1385,13 +1385,45 @@ TEST_F(NaturalLanguageSearchModelManagerTest, AugmentNLQuerySucess) {
   
   nl_search_op = NaturalLanguageSearchModelManager::process_nl_query_and_augment_params(req_params);
   ASSERT_TRUE(nl_search_op.ok());
-  ASSERT_EQ(req_params["filter_by"], "engine_hp:>=300 && make:[Honda,BMW] && engine_hp:>=200 && driven_wheels:`rear wheel drive` && msrp:[20000..50000] && year:>2014");
+  ASSERT_EQ(req_params["filter_by"], "(engine_hp:>=300) && (make:[Honda,BMW] && engine_hp:>=200 && driven_wheels:`rear wheel drive` && msrp:[20000..50000] && year:>2014)");
   ASSERT_EQ(req_params["sort_by"], "msrp:desc");
   ASSERT_EQ(req_params["q"], "test");
   ASSERT_EQ(req_params["processed_by_nl_model"], "true");
   ASSERT_EQ(req_params["_llm_generated_params"], R"(["filter_by","q","sort_by"])");
   ASSERT_EQ(req_params["_original_llm_filter_by"], "make:[Honda,BMW] && engine_hp:>=200 && driven_wheels:`rear wheel drive` && msrp:[20000..50000] && year:>2014");
   ASSERT_EQ(req_params["llm_generated_filter_by"], "make:[Honda,BMW] && engine_hp:>=200 && driven_wheels:`rear wheel drive` && msrp:[20000..50000] && year:>2014");
+
+  // Regression: a generated filter containing `||` must not let documents escape
+  // the explicit filter_by. Without parentheses, left-to-right evaluation turns
+  // `in_stock:true && color:red || brand:Acme` into
+  // `(in_stock:true && color:red) || brand:Acme`.
+  req_params["filter_by"] = "in_stock:true";
+  NaturalLanguageSearchModel::add_mock_response(R"({
+    "object": "chat.completion",
+    "model": "gpt-3.5-turbo",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\n  \"q\": \"test\",\n  \"filter_by\": \"color:red || brand:Acme\",\n  \"sort_by\": \"\"\n}",
+          "refusal": null,
+          "annotations": []
+        },
+        "logprobs": null,
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 920,
+      "completion_tokens": 58,
+      "total_tokens": 978
+    }
+  })", 200, {});
+
+  nl_search_op = NaturalLanguageSearchModelManager::process_nl_query_and_augment_params(req_params);
+  ASSERT_TRUE(nl_search_op.ok());
+  ASSERT_EQ(req_params["filter_by"], "(in_stock:true) && (color:red || brand:Acme)");
 }
 
 TEST_F(NaturalLanguageSearchModelManagerTest, AugmentNLQueryFailureInvalidModel) {
