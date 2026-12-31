@@ -567,7 +567,10 @@ Option<uint64_t> NaturalLanguageSearchModelManager::process_nl_query_and_augment
                 StringUtils::trim(generated_filter);
 
                 if(!existing_filter.empty() && !generated_filter.empty()) {
-                    req_params["filter_by"] = existing_filter + " && " + generated_filter;
+                    // Parenthesize both sides: filter_by evaluates left to right, so an
+                    // unparenthesized `||` in either filter would let documents escape
+                    // the other filter (e.g. `a && b || c` == `(a && b) || c`).
+                    req_params["filter_by"] = "(" + existing_filter + ") && (" + generated_filter + ")";
                 } else if(!existing_filter.empty()) {
                     req_params["filter_by"] = existing_filter;
                 } else if(!generated_filter.empty()) {
