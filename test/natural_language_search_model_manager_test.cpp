@@ -1155,6 +1155,58 @@ The output should be in JSON format like this:
 )");
 }
 
+TEST_F(NaturalLanguageSearchModelManagerTest, SchemaPromptCacheFollowsAliasTarget) {
+  // Regression test: the schema prompt cache must be keyed by the resolved
+  // collection, not the alias name from the URL. Otherwise repointing an
+  // alias (zero-downtime reindex) keeps serving the old target's schema for
+  // the whole cache TTL, and clearing on alter/drop of the target (which
+  // uses the real collection name) misses the alias-keyed entry.
+  auto v1_op = collectionManager.create_collection(R"({
+    "name": "catalog_v1",
+    "fields": [
+      {"name": "name", "type": "string"},
+      {"name": "color", "type": "string", "facet": true}
+    ]
+  })"_json);
+  ASSERT_TRUE(v1_op.ok());
+  auto v2_op = collectionManager.create_collection(R"({
+    "name": "catalog_v2",
+    "fields": [
+      {"name": "name", "type": "string"},
+      {"name": "color", "type": "string", "facet": true},
+      {"name": "material", "type": "string", "facet": true}
+    ]
+  })"_json);
+  ASSERT_TRUE(v2_op.ok());
+
+  ASSERT_TRUE(collectionManager.upsert_symlink("catalog", "catalog_v1").ok());
+  auto prompt = NaturalLanguageSearchModelManager::get_schema_prompt("catalog");
+  ASSERT_TRUE(prompt.ok());
+  ASSERT_EQ(prompt.get().find("| material |"), std::string::npos);
+  ASSERT_TRUE(NaturalLanguageSearchModelManager::has_cached_schema_prompt("catalog_v1"));
+  ASSERT_FALSE(NaturalLanguageSearchModelManager::has_cached_schema_prompt("catalog"));
+
+  // Repoint the alias: the next prompt must describe catalog_v2, not the
+  // cached catalog_v1 prompt.
+  ASSERT_TRUE(collectionManager.upsert_symlink("catalog", "catalog_v2").ok());
+  prompt = NaturalLanguageSearchModelManager::get_schema_prompt("catalog");
+  ASSERT_TRUE(prompt.ok());
+  ASSERT_NE(prompt.get().find("| material |"), std::string::npos);
+
+  // Altering the target clears by its real name; that must also invalidate
+  // the prompt served through the alias.
+  auto alter_op = v2_op.get()->alter(R"({
+    "fields": [
+      {"name": "size", "type": "string", "facet": true}
+    ]
+  })"_json);
+  ASSERT_TRUE(alter_op.ok());
+  NaturalLanguageSearchModelManager::clear_schema_prompt("catalog_v2");
+  prompt = NaturalLanguageSearchModelManager::get_schema_prompt("catalog");
+  ASSERT_TRUE(prompt.ok());
+  ASSERT_NE(prompt.get().find("| size |"), std::string::npos);
+}
+
 TEST_F(NaturalLanguageSearchModelManagerTest, SchemaPromptCacheExpiryOnTTL) {
   NaturalLanguageSearchModelManager::set_mock_time_for_testing(std::chrono::system_clock::now());
 
