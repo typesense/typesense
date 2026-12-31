@@ -236,7 +236,14 @@ Option<std::string> NaturalLanguageSearchModelManager::get_schema_prompt(const s
         return generate_schema_prompt(collection_name, prompt_params);
     }
 
-    const std::string cache_key = prompt_params.cache_key(collection_name);
+    // Resolve aliases to the target collection before keying the cache, so that
+    // repointing an alias (or altering/dropping its target, which clears by the
+    // real collection name) cannot serve the previous target's schema prompt.
+    auto collection = CollectionManager::get_instance().get_collection(collection_name);
+    if (collection == nullptr) {
+        return Option<std::string>(404, "Collection not found");
+    }
+    const std::string cache_key = prompt_params.cache_key(collection->get_name());
 
     std::shared_lock lock(schema_prompts_mutex);
     auto it = schema_prompts.find(cache_key);
@@ -401,7 +408,10 @@ Option<std::string> NaturalLanguageSearchModelManager::generate_schema_prompt(co
     // LOG(INFO) << "Schema prompt for'" << collection_name << "': " << schema_prompt;
     
     std::unique_lock lock(schema_prompts_mutex);
-    schema_prompts.insert(prompt_params.cache_key(collection_name), SchemaPromptEntry(schema_prompt, collection_name));
+    // Key by the resolved collection name (collection_name may be an alias), so
+    // clear_schema_prompt() on alter/drop of the target invalidates this entry.
+    schema_prompts.insert(prompt_params.cache_key(coll->get_name()),
+                          SchemaPromptEntry(schema_prompt, coll->get_name()));
 
     return Option<std::string>(schema_prompt);
 }
