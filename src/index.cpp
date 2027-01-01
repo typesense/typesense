@@ -2610,7 +2610,7 @@ Option<bool> Index::run_search(search_args* search_params) {
                           search_params->synonym_sets,
                           search_params->union_result_seq_ids,
                           search_params->diversity, search_params->group_max_candidates,
-                          nullptr);
+                          nullptr, &search_params->stopwords);
         first_pass.take_ownership();
 
         // The filter iterator can be updated in places like `Index::do_phrase_search`.
@@ -2711,7 +2711,7 @@ Option<bool> Index::run_search(search_args* search_params) {
                   search_params->union_result_seq_ids,
                   search_params->diversity,
                   search_params->group_max_candidates,
-                  selected_group_keys
+                  selected_group_keys, &search_params->stopwords
     );
 
     // The filter iterator can be updated in places like `Index::do_phrase_search`.
@@ -3579,7 +3579,8 @@ Option<bool> Index::search(std::vector<query_tokens_t>& field_query_tokens, cons
                    Collection const *const collection,
                    const std::vector<std::string>& synonym_sets, id_list_t* union_result_seq_ids,
                    const diversity_t& diversity, const size_t group_max_candidates,
-                   group_key_allowlist_t group_key_allowlist) const {
+                   group_key_allowlist_t group_key_allowlist,
+                   const spp::sparse_hash_set<std::string>* stopwords) const {
     std::shared_lock lock(mutex);
 
     group_found_params_t group_found_params{};
@@ -3989,31 +3990,45 @@ Option<bool> Index::search(std::vector<query_tokens_t>& field_query_tokens, cons
 
             // only one query is resolved for now, so just use that
             if (!space_resolved_queries.empty()) {
-                const auto& resolved_query = space_resolved_queries[0];
+                // Split/join can reintroduce a configured stopword (e.g. "zoeken" -> "zoek" + "en");
+                // drop generated stopwords so they neither match nor highlight. Original tokens were
+                // already stopword-filtered during query parsing and are preserved as-is.
+                std::vector<std::string> resolved_query;
+                for(const auto& resolved_token: space_resolved_queries[0]) {
+                    bool is_original = std::find(orig_q_include_tokens.begin(), orig_q_include_tokens.end(),
+                                                 resolved_token) != orig_q_include_tokens.end();
+                    if(!is_original && stopwords != nullptr && stopwords->count(resolved_token) != 0) {
+                        continue;
+                    }
+                    resolved_query.push_back(resolved_token);
+                }
+
                 std::vector<token_t> resolved_tokens;
 
                 for(size_t j=0; j < resolved_query.size(); j++) {
                     bool is_prefix = (j == resolved_query.size()-1 &&
                                         orig_q_include_tokens.back() == resolved_query.back());
-                    resolved_tokens.emplace_back(j, space_resolved_queries[0][j], is_prefix,
-                                                 space_resolved_queries[0][j].size(), 0);
+                    resolved_tokens.emplace_back(j, resolved_query[j], is_prefix,
+                                                 resolved_query[j].size(), 0);
                 }
 
-                auto fuzzy_search_fields_op = fuzzy_search_fields(the_fields, resolved_tokens, {}, match_type, excluded_result_ids,
-                                                                  excluded_result_ids_size, filter_result_iterator, curated_ids_sorted,
-                                                                  sort_fields_std, num_typos, searched_query_tokens,
-                                                                  qtoken_set, topster, groups_processed,
-                                                                  all_result_ids, all_result_ids_len,
-                                                                  group_limit, group_by_fields, group_missing_values, 
-                                                                  prioritize_exact_match, prioritize_token_position, 
-                                                                  prioritize_num_matching_fields, 
-                                                                  query_hashes, token_order,
-                                                                  prefixes, typo_tokens_threshold, exhaustive_search,
-                                                                  max_candidates, min_len_1typo, min_len_2typo,
-                                                                  syn_orig_num_tokens, resolved_tokens.size(), false, demote_synonym_match, sort_order, field_values, geopoint_indices,
-                                                                  is_group_by_first_pass);
-                if (!fuzzy_search_fields_op.ok()) {
-                    return fuzzy_search_fields_op;
+                if (!resolved_tokens.empty()) {
+                    auto fuzzy_search_fields_op = fuzzy_search_fields(the_fields, resolved_tokens, {}, match_type, excluded_result_ids,
+                                                                      excluded_result_ids_size, filter_result_iterator, curated_ids_sorted,
+                                                                      sort_fields_std, num_typos, searched_query_tokens,
+                                                                      qtoken_set, topster, groups_processed,
+                                                                      all_result_ids, all_result_ids_len,
+                                                                      group_limit, group_by_fields, group_missing_values, 
+                                                                      prioritize_exact_match, prioritize_token_position, 
+                                                                      prioritize_num_matching_fields, 
+                                                                      query_hashes, token_order,
+                                                                      prefixes, typo_tokens_threshold, exhaustive_search,
+                                                                      max_candidates, min_len_1typo, min_len_2typo,
+                                                                      syn_orig_num_tokens, resolved_tokens.size(), false, demote_synonym_match, sort_order, field_values, geopoint_indices,
+                                                                      is_group_by_first_pass);
+                    if (!fuzzy_search_fields_op.ok()) {
+                        return fuzzy_search_fields_op;
+                    }
                 }
             }
         }
