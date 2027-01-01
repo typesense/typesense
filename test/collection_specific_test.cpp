@@ -7,6 +7,7 @@
 #include "collection.h"
 #include "synonym_index_manager.h"
 #include "curation_index_manager.h"
+#include "stopwords_manager.h"
 #include "test_tmp_path.h"
 
 class CollectionSpecificTest : public ::testing::Test {
@@ -2306,6 +2307,48 @@ TEST_F(CollectionSpecificTest, SplitJoinTokenAlways) {
     ASSERT_EQ("2", results["hits"][1]["document"]["id"].get<std::string>());
     ASSERT_EQ("1", results["hits"][2]["document"]["id"].get<std::string>());
 
+    collectionManager.drop_collection("coll1");
+}
+
+TEST_F(CollectionSpecificTest, SplitJoinTokensDoNotReintroduceStopwords) {
+    // Regression for #3210: splitting "zoeken" into "zoek" + "en" must not reintroduce the
+    // configured stopword "en" into matching or highlighting.
+    auto& stopwordsManager = StopwordsManager::get_instance();
+    stopwordsManager.init(store);
+    auto sw = R"({"stopwords": ["en"], "locale": "nl"})"_json;
+    ASSERT_TRUE(stopwordsManager.upsert_stopword("sw_nl", sw).ok());
+
+    std::vector<field> fields = {field("title", field_types::STRING, false),};
+    Collection* coll1 = collectionManager.create_collection("coll1", 1, fields).get();
+
+    nlohmann::json doc;
+    doc["id"] = "0"; doc["title"] = "opleiding zoeken";
+    ASSERT_TRUE(coll1->add(doc.dump()).ok());
+    doc["id"] = "1"; doc["title"] = "opleiding zoek en vind";
+    ASSERT_TRUE(coll1->add(doc.dump()).ok());
+    doc["id"] = "2"; doc["title"] = "opleiding zoek";
+    ASSERT_TRUE(coll1->add(doc.dump()).ok());
+
+    auto results = coll1->search("opleiding zoeken", {"title"}, "",
+                                 {}, {}, {0}, 10, 1, FREQUENCY,
+                                 {false}, 0,
+                                 spp::sparse_hash_set<std::string>(),
+                                 spp::sparse_hash_set<std::string>(), 10, "", 30, 4, "title", 20, {}, {}, {}, 0,
+                                 "<mark>", "</mark>", {}, 1000, true, false, true, "title", false, 10000,
+                                 4, 7, always, 4, {off}, 100, 100, 2, 2, false, "", true, 0, max_score, 100, 0, 0,
+                                 0, "exhaustive", 30000, 2, "sw_nl", {}, {}, "right_to_left",
+                                 true, true, false, "", "", "").get();
+
+    std::vector<std::string> ids;
+    for(const auto& hit : results["hits"]) {
+        ids.push_back(hit["document"]["id"].get<std::string>());
+        // the generated stopword must never be highlighted
+        ASSERT_EQ(std::string::npos, hit.dump().find("<mark>en</mark>"));
+    }
+    // doc 2 has no "en" at all: it is only reachable via the split tokens once "en" is dropped
+    ASSERT_NE(ids.end(), std::find(ids.begin(), ids.end(), "2"));
+
+    stopwordsManager.delete_stopword("sw_nl");
     collectionManager.drop_collection("coll1");
 }
 

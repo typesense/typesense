@@ -3439,6 +3439,13 @@ Option<bool> Collection::init_index_search_args(collection_search_args_t& coll_a
                                                validate_field_names, nullptr, this, all_synonym_sets, std::move(diversity),
                                                coll_args.group_max_candidates);
 
+    if(!stopwords_set.empty()) {
+        stopword_struct_t stopword_struct;
+        if(StopwordsManager::get_instance().get_stopword(stopwords_set, stopword_struct).ok()) {
+            index_args->stopwords = stopword_struct.stopwords;
+        }
+    }
+
     return Option<bool>(true);
 }
 Option<nlohmann::json> Collection::search(std::string query, const std::vector<std::string> & search_fields,
